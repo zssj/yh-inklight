@@ -23,20 +23,42 @@ const EDGE = 12;
 /** 打开后这段时间内的 pointerdown 不判「点外面」：软键盘弹出时移动端 WebView 会补发一次 target=body 的 pointerdown */
 const OPEN_GRACE_MS = 700;
 
+/** navigator.virtualKeyboard：Android WebView 里键盘高度的精确来源，不是所有环境都有 */
+interface VirtualKeyboardLike {
+  boundingRect?: { height: number };
+  addEventListener?: (type: "geometrychange", listener: () => void) => void;
+  removeEventListener?: (type: "geometrychange", listener: () => void) => void;
+}
+
+function virtualKeyboardOf(): VirtualKeyboardLike | undefined {
+  return (navigator as unknown as { virtualKeyboard?: VirtualKeyboardLike }).virtualKeyboard;
+}
+
 /**
  * 可视视口矩形。键盘弹起时它比 window.innerHeight 矮（iOS 甚至不压缩 innerHeight，
  * 只平移 offsetTop），拿 layout 视口当可用区会把面板算到键盘后面去。
+ *
+ * Android WebView（Obsidian 手机版）里 visualViewport 的 resize/scroll 可能在键盘动画
+ * 完成前触发、甚至完全不触发，面板不重排就停在键盘弹起前的位置被盖住。与
+ * EpubNoteModal.setupKeyboardAwareness 同一套多路测量：vv 高度未收缩但
+ * virtualKeyboard.boundingRect 有值时，用 innerHeight − 键盘高度估算可用区。
  */
 function visualViewportRect(): PopoverRect {
   const vv = window.visualViewport;
   if (!vv) {
     return viewportRect();
   }
+  const innerH = window.innerHeight;
+  const vkH = virtualKeyboardOf()?.boundingRect?.height ?? 0;
+  let height = Math.max(120, Math.min(vv.height, innerH));
+  if (vkH > 0 && height >= innerH - 4) {
+    height = Math.max(120, innerH - vkH);
+  }
   return {
     left: vv.offsetLeft + EDGE,
     top: vv.offsetTop + EDGE,
     right: vv.offsetLeft + vv.width - EDGE,
-    bottom: vv.offsetTop + vv.height - EDGE,
+    bottom: vv.offsetTop + height - EDGE,
   };
 }
 
@@ -70,12 +92,22 @@ export class FloatingPanel {
   private resizeObserver: ResizeObserver | null = null;
   private outsideHandler: ((event: PointerEvent) => void) | null = null;
   private keydownHandler: ((event: KeyboardEvent) => void) | null = null;
+  /** 键盘动画期间的延迟重测 timer，关闭面板时一并清掉 */
+  private keyboardTimers: number[] = [];
   private readonly handleViewportChange = (event?: Event): void => {
     // 面板自己的内部滚动不改变它相对锚点的位置，重排一次纯属浪费
     if (event?.target instanceof Node && this.el.contains(event.target)) {
       return;
     }
     this.schedulePlace();
+  };
+  /** 聚焦输入框时键盘才开始弹起；延迟重测兜底 vv/vk 事件过早或漏发 */
+  private readonly handleFocusIn = (event: FocusEvent): void => {
+    if (!(event.target instanceof Node) || !this.el.contains(event.target)) {
+      return;
+    }
+    this.keyboardTimers.push(window.setTimeout(() => this.schedulePlace(), 120));
+    this.keyboardTimers.push(window.setTimeout(() => this.schedulePlace(), 450));
   };
 
   constructor(options: FloatingPanelOptions) {
@@ -203,6 +235,9 @@ export class FloatingPanel {
     window.addEventListener("resize", this.handleViewportChange);
     window.visualViewport?.addEventListener("resize", this.handleViewportChange);
     window.visualViewport?.addEventListener("scroll", this.handleViewportChange);
+    // Android WebView 里 visualViewport 事件可能漏发；virtualKeyboard 是键盘几何的精确来源
+    virtualKeyboardOf()?.addEventListener?.("geometrychange", this.handleViewportChange);
+    document.addEventListener("focusin", this.handleFocusIn);
     // 捕获阶段收列表滚动：锚点会跟着列表走，面板得跟上
     document.addEventListener("scroll", this.handleViewportChange, true);
     if (typeof ResizeObserver !== "undefined") {
@@ -215,7 +250,13 @@ export class FloatingPanel {
     window.removeEventListener("resize", this.handleViewportChange);
     window.visualViewport?.removeEventListener("resize", this.handleViewportChange);
     window.visualViewport?.removeEventListener("scroll", this.handleViewportChange);
+    virtualKeyboardOf()?.removeEventListener?.("geometrychange", this.handleViewportChange);
+    document.removeEventListener("focusin", this.handleFocusIn);
     document.removeEventListener("scroll", this.handleViewportChange, true);
+    for (const timer of this.keyboardTimers) {
+      window.clearTimeout(timer);
+    }
+    this.keyboardTimers = [];
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
   }

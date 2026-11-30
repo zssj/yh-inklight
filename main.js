@@ -9966,16 +9966,25 @@ function computePopoverPlacement(avoid, size, bounds) {
 // src/views/editPanel.ts
 var EDGE2 = 12;
 var OPEN_GRACE_MS = 700;
+function virtualKeyboardOf() {
+  return navigator.virtualKeyboard;
+}
 function visualViewportRect() {
   const vv = window.visualViewport;
   if (!vv) {
     return viewportRect();
   }
+  const innerH = window.innerHeight;
+  const vkH = virtualKeyboardOf()?.boundingRect?.height ?? 0;
+  let height = Math.max(120, Math.min(vv.height, innerH));
+  if (vkH > 0 && height >= innerH - 4) {
+    height = Math.max(120, innerH - vkH);
+  }
   return {
     left: vv.offsetLeft + EDGE2,
     top: vv.offsetTop + EDGE2,
     right: vv.offsetLeft + vv.width - EDGE2,
-    bottom: vv.offsetTop + vv.height - EDGE2
+    bottom: vv.offsetTop + height - EDGE2
   };
 }
 var FloatingPanel = class {
@@ -9986,11 +9995,21 @@ var FloatingPanel = class {
     this.resizeObserver = null;
     this.outsideHandler = null;
     this.keydownHandler = null;
+    /** 键盘动画期间的延迟重测 timer，关闭面板时一并清掉 */
+    this.keyboardTimers = [];
     this.handleViewportChange = (event) => {
       if (event?.target instanceof Node && this.el.contains(event.target)) {
         return;
       }
       this.schedulePlace();
+    };
+    /** 聚焦输入框时键盘才开始弹起；延迟重测兜底 vv/vk 事件过早或漏发 */
+    this.handleFocusIn = (event) => {
+      if (!(event.target instanceof Node) || !this.el.contains(event.target)) {
+        return;
+      }
+      this.keyboardTimers.push(window.setTimeout(() => this.schedulePlace(), 120));
+      this.keyboardTimers.push(window.setTimeout(() => this.schedulePlace(), 450));
     };
     this.options = options;
     this.el = document.body.createDiv({ cls: `yh-float-panel ${options.className ?? ""}`.trim() });
@@ -10091,6 +10110,8 @@ var FloatingPanel = class {
     window.addEventListener("resize", this.handleViewportChange);
     window.visualViewport?.addEventListener("resize", this.handleViewportChange);
     window.visualViewport?.addEventListener("scroll", this.handleViewportChange);
+    virtualKeyboardOf()?.addEventListener?.("geometrychange", this.handleViewportChange);
+    document.addEventListener("focusin", this.handleFocusIn);
     document.addEventListener("scroll", this.handleViewportChange, true);
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => this.schedulePlace());
@@ -10101,7 +10122,13 @@ var FloatingPanel = class {
     window.removeEventListener("resize", this.handleViewportChange);
     window.visualViewport?.removeEventListener("resize", this.handleViewportChange);
     window.visualViewport?.removeEventListener("scroll", this.handleViewportChange);
+    virtualKeyboardOf()?.removeEventListener?.("geometrychange", this.handleViewportChange);
+    document.removeEventListener("focusin", this.handleFocusIn);
     document.removeEventListener("scroll", this.handleViewportChange, true);
+    for (const timer of this.keyboardTimers) {
+      window.clearTimeout(timer);
+    }
+    this.keyboardTimers = [];
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
   }

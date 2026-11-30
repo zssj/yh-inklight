@@ -7,24 +7,9 @@ on:
     branches: [main]
 
 jobs:
-  build-mac:
-    # macos-latest（arm64）在公共仓库连续排队 15 分钟被取消；macos-14 是独立 Intel 池。
-    # 当前 macOS 池无容量（job 秒取消、零日志），暂时降级为容错：linux/windows 仍是硬门槛。
-    # runner 恢复后应移除 continue-on-error，恢复 macOS 为必过检查。
-    continue-on-error: true
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install dependencies
-        run: npm ci
-      - name: Build
-        run: npm run build
-      - name: Confirm output exists
-        run: test -f main.js
-
+  # macOS 暂时无需验证：公共仓库 macOS runner 连续排队超时/秒取消，
+  # 且 continue-on-error 无法把「取消」转为可通过，整体 run 仍判 cancelled。
+  # 需要恢复时在此加回 build-mac（macos-latest 或 macos-14）。
   build-windows:
     runs-on: windows-latest
     steps:

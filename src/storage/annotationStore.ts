@@ -2612,6 +2612,7 @@ const RELATION_TYPE_LABEL: Record<AnnotationRelation["type"], string> = {
   refutes: "反驳",
   example: "举例",
   extends: "延伸",
+  related: "相关",
 };
 
 /**

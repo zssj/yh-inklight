@@ -756,6 +756,27 @@ describe("EPUB 回链", () => {
     expect((await store.getDocument(file)).highlights[0].relations).toBeUndefined();
   });
 
+  it("手动 related 关系同样落盘并可移除：与四种语义关系共用同一条存储路径", async () => {
+    const { store, file } = await setup();
+    await store.addHighlight(file, highlightOf("h1", "复利效应", 2));
+    await store.addRelation(file, "h1", {
+      targetPath: "别的书.md",
+      targetId: "h2",
+      targetMode: "md",
+      type: "related",
+      createdAt: "2026-02-01T00:00:00.000Z",
+      targetQuote: "对方划线",
+      targetOffset: 42,
+    });
+
+    const written = (await store.getDocument(file)).highlights[0].relations;
+    expect(written?.[0].type).toBe("related");
+    expect(written?.[0].targetQuote).toBe("对方划线");
+
+    await store.removeRelation(file, "h1", "别的书.md", "h2");
+    expect((await store.getDocument(file)).highlights[0].relations).toBeUndefined();
+  });
+
   it("导出后索引记下反查指针：落在哪篇笔记、哪些块", async () => {
     const { store, file } = await setup();
     await store.addHighlight(file, highlightOf("h1", "复利效应", 2));

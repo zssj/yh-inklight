@@ -221,6 +221,27 @@ export class RelationModel {
   }
 
   /**
+   * 全库卡片（手动添加相关的候选来源）。
+   * TTL 只约束「算法命中是否要重算」，不约束卡片列表本身：同版本构建出来的卡就是全库事实，
+   * 过了 30 秒依然可用来挑候选。否则冷启动点早了/挂机点晚了都会得到空选择器。
+   * invalidate 会把 version 置 -1，此时仍返回空，不会给出过期数据。
+   */
+  allCards(): readonly SidebarCard[] {
+    return this.isCurrent() ? this.entries.map((entry) => entry.card) : [];
+  }
+
+  /**
+   * 按关系快照里的 路径 + 批注 id 找回目标卡；目标已删时返回 null（关系区仍可显示快照）。
+   * 同样不受 TTL 限制——手动关系存的是长期锚点，不能因为看总览超过 30 秒就变得不可跳转。
+   */
+  findCard(targetPath: string, targetId: string): SidebarCard | null {
+    if (!this.isCurrent()) {
+      return null;
+    }
+    return this.entries.find((entry) => entry.card.sourcePath === targetPath && entry.card.id === targetId)?.card ?? null;
+  }
+
+  /**
    * 构建（或复用）快照。documents 是全库时直接复用，当前文件模式则补拉全库——
    * getIndexedDocuments 走 store 的文档缓存，冷启动后只付一次读盘代价。
    * 四步：切词段 → 4 字种子倒排找候选对 → 逐对扩展出最长公共短语 → 按跨文档稀有度筛选。

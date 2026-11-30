@@ -10,13 +10,15 @@
  */
 
 import { hasTag, tagKey } from "../storage/tags";
-import { RelationType } from "../storage/types";
+import { AnnotationRelation, RelationType } from "../storage/types";
 import { SidebarCard } from "./cardModel";
 
 export interface RelatedHitView {
   card: SidebarCard;
-  /** 命中的公共短语，按长度降序；第一条即确认关联的默认候选 */
+  /** 命中的公共短语，按长度降序；第一条即确认关联的默认候选。手动条目为空数组 */
   reasons: string[];
+  /** 手动添加的关系：有值时显示「手动关联」并给出移除入口，不走算法命中的理由行 */
+  manual?: AnnotationRelation;
 }
 
 export interface RelatedBlockHost {
@@ -33,6 +35,10 @@ export interface RelatedBlockHost {
   onJump: (target: SidebarCard) => void;
   onConfirm: (other: SidebarCard, tag: string, type: RelationType | null) => Promise<void> | void;
   onRemoveSharedTag: (other: SidebarCard, tag: string) => Promise<void> | void;
+  /** 手动添加相关：宿主开选择器；没有回调就不渲染入口（卡片数据源缺失的场景） */
+  onAddManual?: (anchor: HTMLElement) => void;
+  /** 移除手动相关：宿主按关系双侧断链 */
+  onRemoveManual?: (relation: AnnotationRelation) => Promise<void> | void;
   /**
    * 写入完成后的重绘：浮层用它把「已关联」chip 刷出来（列表整表重绘，不需要）。
    */
@@ -46,15 +52,48 @@ export interface RelatedBlockHost {
  * 点 chip 从两侧断开。无命中时整个区块不出现。
  */
 export function renderRelatedBlock(root: HTMLElement, self: SidebarCard, host: RelatedBlockHost): void {
+  // 入口先于命中渲染：算法零命中时恰恰最需要「手动添加」，等 load 回来再决定就永远没机会点
+  const box = root.createEl("details", { cls: "yh-ov-related" });
+  const summary = box.createEl("summary");
+  const label = summary.createSpan({ cls: "yh-ov-related-summary-label", text: "相关条目" });
+  if (host.onAddManual) {
+    const add = summary.createSpan({
+      cls: "yh-ov-related-add",
+      text: "+ 添加相关",
+      attr: { role: "button", tabindex: "0", "aria-label": "手动添加相关批注" },
+    });
+    const openPicker = (event: Event): void => {
+      // 点 summary 里的按钮会顺带切换 details 展开态；拦住才算干净的「只开选择器」
+      event.preventDefault();
+      event.stopPropagation();
+      host.onAddManual?.(add);
+    };
+    add.addEventListener("click", openPicker);
+    add.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") {
+        return;
+      }
+      openPicker(event);
+    });
+  }
+  const list = box.createDiv({ cls: "yh-ov-related-list" });
+
   void host
     .load()
     .then((hits) => {
-      if (hits.length === 0) {
+      if (hits.length === 0 && !host.onAddManual) {
+        box.remove();
         return;
       }
-      paint(root, self, hits, host);
+      label.setText(hits.length > 0 ? `相关的 ${hits.length} 条` : "相关条目");
+      paint(box, list, self, hits, host);
     })
-    .catch(() => undefined);
+    .catch(() => {
+      // 命中读失败时保留手动入口——用户仍可自己挂一条
+      if (!host.onAddManual) {
+        box.remove();
+      }
+    });
 }
 
 /**
@@ -74,11 +113,13 @@ export function shouldCollapseRelatedText(text: string): boolean {
  * 展开后**每一条的原文摘录各自可折叠**——长摘录默认限 3 行，点「展开」看全文，再点收起。
  * 行本身可点跳转，所以展开按钮必须 stopPropagation，否则一点就跳走。
  */
-function paint(root: HTMLElement, self: SidebarCard, hits: RelatedHitView[], host: RelatedBlockHost): void {
-  const box = root.createEl("details", { cls: "yh-ov-related" });
-  box.createEl("summary", { text: `相关的 ${hits.length} 条` });
-  const list = box.createDiv({ cls: "yh-ov-related-list" });
-
+function paint(
+  box: HTMLDetailsElement,
+  list: HTMLElement,
+  self: SidebarCard,
+  hits: RelatedHitView[],
+  host: RelatedBlockHost,
+): void {
   // 明细行按需生成：全库列表里绝大多数相关区是收起的，
   // 为每张卡预先铺最多 5 行 DOM 纯属浪费。条数摘要始终保留，展开后内容与原来一致。
   let painted = false;
@@ -141,8 +182,32 @@ function renderHitRow(
   }
 
   const meta = row.createDiv({ cls: "yh-ov-related-meta" });
-  meta.createSpan({ cls: "yh-ov-related-reason", text: `都提到「${hit.reasons.join("」「")}」` });
+  if (hit.manual) {
+    meta.createSpan({ cls: "yh-ov-related-reason is-manual", text: "手动关联" });
+  } else if (hit.reasons.length > 0) {
+    meta.createSpan({ cls: "yh-ov-related-reason", text: `都提到「${hit.reasons.join("」「")}」` });
+  }
   meta.createSpan({ cls: "yh-ov-related-file", text: host.fileName(hit.card) });
+
+  if (hit.manual && host.onRemoveManual) {
+    const remove = meta.createSpan({
+      cls: "yh-ov-related-remove",
+      text: "移除",
+      attr: { role: "button", tabindex: "0", "aria-label": "移除这条手动关联" },
+    });
+    const doRemove = (event: Event): void => {
+      event.stopPropagation();
+      runMutation(host.onRemoveManual?.(hit.manual!), host);
+    };
+    remove.addEventListener("click", doRemove);
+    remove.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") {
+        return;
+      }
+      event.preventDefault();
+      doRemove(event);
+    });
+  }
 
   // 已确认的关联 = 两侧共享的标签（确认动作的持久结果）；点 chip 从两侧移除该标签
   for (const tag of sharedTags(self, hit.card)) {

@@ -79,7 +79,7 @@ export interface LocatedAnchor {
 export type AnnotationNoteType = "insight" | "question" | "reminder";
 
 /** 关系语义：回答「A 和 B 是什么关系」，而不只是「它们打了同一个标签」 */
-export type RelationType = "supports" | "refutes" | "example" | "extends";
+export type RelationType = "supports" | "refutes" | "example" | "extends" | "related";
 
 /**
  * 一条有向关系：从「持有该字段的批注」指向 target。

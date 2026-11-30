@@ -17,7 +17,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Platform } from "obsidian";
 
-import { dismissFloatingPanel, FloatingPanel, openNoteEditorPanel, openTagEditorPanel } from "../../src/views/editPanel";
+import {
+  dismissFloatingPanel,
+  FloatingPanel,
+  openAnnotationPickerPanel,
+  openNoteEditorPanel,
+  openTagEditorPanel,
+} from "../../src/views/editPanel";
 import { renderCardBody } from "../../src/views/cardBody";
 import type { SidebarCard } from "../../src/views/cardModel";
 import { installObsidianDom } from "../helpers/dom";
@@ -303,6 +309,79 @@ describe("想法面板", () => {
     panel.el.querySelector<HTMLButtonElement>(".yh-ov-cancel")!.click();
     expect(onSave).not.toHaveBeenCalled();
     expect(panel.isOpen()).toBe(false);
+  });
+});
+
+describe("批注选择器", () => {
+  const items = [
+    { key: "a#1", text: "复利效应", fileName: "认知.md" },
+    { key: "b#2", text: "认知负荷", fileName: "读书.md" },
+  ];
+
+  it("搜索按内容与文件名过滤，点候选把 key 交回宿主并收起面板", () => {
+    const onPick = vi.fn();
+    const panel = openAnnotationPickerPanel({ anchor: button(), items, onPick });
+    flushFrame();
+
+    const search = panel.el.querySelector<HTMLInputElement>(".yh-float-picker-search");
+    expect(search).not.toBeNull();
+    expect(panel.el.querySelectorAll(".yh-float-picker-item")).toHaveLength(2);
+
+    search!.value = "读书";
+    search!.dispatchEvent(new Event("input"));
+    const rows = panel.el.querySelectorAll<HTMLElement>(".yh-float-picker-item");
+    expect(rows).toHaveLength(1);
+    rows[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    expect(onPick).toHaveBeenCalledWith(items[1]);
+    expect(panel.isOpen()).toBe(false);
+  });
+
+  it("无匹配时给空态，不抛错也不把面板关掉", () => {
+    const panel = openAnnotationPickerPanel({ anchor: button(), items, onPick: () => undefined });
+    flushFrame();
+
+    const search = panel.el.querySelector<HTMLInputElement>(".yh-float-picker-search");
+    search!.value = "不存在";
+    search!.dispatchEvent(new Event("input"));
+    expect(panel.el.querySelector(".yh-float-picker-empty")?.textContent).toBe("没有匹配的批注");
+    expect(panel.isOpen()).toBe(true);
+    panel.dismiss();
+  });
+});
+
+describe("cardBody 的关系区", () => {
+  const relationCard = {
+    id: "h1",
+    kind: "highlight",
+    mode: "md",
+    sourcePath: "笔记.md",
+    color: "yellow",
+    text: "划线",
+    content: "",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    startOffset: 0,
+    pageNumber: null,
+    isCode: false,
+    tags: [],
+    relations: [
+      {
+        targetPath: "别的书.md",
+        targetId: "h2",
+        targetMode: "md",
+        type: "related",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        targetQuote: "手动相关",
+      },
+    ],
+    highlight: { id: "h1", anchor: { startOffset: 0, selectedText: "划线" } },
+    note: null,
+  } as unknown as SidebarCard;
+
+  it("手动 related 关系不进关系区：同一目标只在相关区出现一次", () => {
+    const root = document.createElement("div");
+    renderCardBody(root, relationCard, { host: "list", fileName: "笔记.md", tags: {}, actions: {} });
+    expect(root.querySelector(".yh-ov-relations")).toBeNull();
   });
 });
 

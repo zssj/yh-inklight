@@ -261,12 +261,14 @@ function renderTagRowContent(
  * 宿主没给对应回调时只渲染文本，不造「点了没反应」的假控件。
  */
 function renderRelations(root: HTMLElement, card: SidebarCard, host: CardBodyHost): void {
-  if (card.relations.length === 0) {
+  // 手动「相关」只在相关区显示：同一个目标不该在卡片的两个区块里各出现一次
+  const visible = card.relations.filter((relation) => relation.type !== "related");
+  if (visible.length === 0) {
     return;
   }
   const box = root.createDiv({ cls: "yh-ov-relations" });
 
-  for (const relation of card.relations) {
+  for (const relation of visible) {
     const row = box.createDiv({ cls: `yh-ov-rel yh-ov-rel--${relation.type}` });
     const jump = host.onJumpRelation;
     if (jump) {
@@ -417,6 +419,7 @@ function relationTypeLabel(type: AnnotationRelation["type"]): string {
     refutes: "反驳",
     example: "举例",
     extends: "延伸",
+    related: "相关",
   };
   return labels[type] ?? type;
 }

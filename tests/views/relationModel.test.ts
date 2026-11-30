@@ -86,6 +86,49 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
+describe("手动添加相关的候选查询", () => {
+  it("allCards 给全库卡片，findCard 按路径 + 批注 id 找回目标", async () => {
+    const docs = [
+      makeDocument("a.md", [makeHighlight("h1", "理解复利效应需要时间")]),
+      makeDocument("b.md", [makeHighlight("h2", "认知负荷需要管理")]),
+    ];
+    const model = new RelationModel(makeFakeStore(docs).store);
+    await model.prepare([]);
+
+    expect(model.allCards().map((card) => `${card.sourcePath}#${card.id}`)).toEqual(["a.md#h1", "b.md#h2"]);
+    expect(model.findCard("b.md", "h2")?.text).toBe("认知负荷需要管理");
+    expect(model.findCard("b.md", "不存在")).toBeNull();
+  });
+
+  it("快照未就绪时不返回半截候选，避免选择器给出空列表", () => {
+    const model = new RelationModel(makeFakeStore([makeDocument("a.md", [])]).store);
+    expect(model.allCards()).toEqual([]);
+    expect(model.findCard("a.md", "h1")).toBeNull();
+  });
+
+  it("超过 30 秒 TTL 仍可挑候选、找回手动关系目标；invalidate 后才清空", async () => {
+    const docs = [
+      makeDocument("a.md", [makeHighlight("h1", "理解复利效应需要时间")]),
+      makeDocument("b.md", [makeHighlight("h2", "认知负荷需要管理")]),
+    ];
+    const model = new RelationModel(makeFakeStore(docs).store);
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      await model.prepare([]);
+      now.mockReturnValue(1_000 + 31_000);
+      expect(model.isReady()).toBe(false);
+      expect(model.allCards().map((card) => `${card.sourcePath}#${card.id}`)).toEqual(["a.md#h1", "b.md#h2"]);
+      expect(model.findCard("b.md", "h2")?.text).toBe("认知负荷需要管理");
+
+      model.invalidate();
+      expect(model.allCards()).toEqual([]);
+      expect(model.findCard("b.md", "h2")).toBeNull();
+    } finally {
+      now.mockRestore();
+    }
+  });
+});
+
 describe("RelationModel 快照构建", () => {
   it("并发 prepare 共享同一次构建，不会每张卡重算全库", async () => {
     const gate = deferred();

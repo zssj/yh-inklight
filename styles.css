@@ -3095,6 +3095,65 @@ a.yh-epub-goto-link:hover {
   box-shadow: 0 0 0 3px rgba(245, 197, 24, 0.12);
 }
 
+/* 批注选择器：搜索框 + 候选列表（面板总高由定位层限制，列表自身滚动） */
+.yh-float-panel--picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.yh-float-picker-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 0.5px solid var(--yh-border);
+  border-radius: 4px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.yh-float-picker-list {
+  overflow-y: auto;
+  min-height: 40px;
+}
+
+.yh-float-picker-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.yh-float-picker-item:hover,
+.yh-float-picker-item:focus-visible {
+  background: var(--background-modifier-hover);
+}
+
+.yh-float-picker-text {
+  font-size: var(--yh-font-sm);
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yh-float-picker-file {
+  font-size: 0.75em;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yh-float-picker-empty {
+  padding: 8px;
+  color: var(--text-faint);
+  font-size: var(--yh-font-sm);
+  text-align: center;
+}
+
 .yh-float-panel-actions {
   display: flex;
   justify-content: flex-end;
@@ -3541,6 +3600,33 @@ body.is-mobile .yh-tagboard-row-menu {
 
 .yh-ov-related-reason {
   color: var(--text-accent);
+}
+
+/* 相关区标题：命中数之外还有手动入口，按钮不能跟着 details 一起切换展开态 */
+.yh-ov-related-summary-label {
+  flex: 1 1 auto;
+}
+
+.yh-ov-related-add,
+.yh-ov-related-remove {
+  color: var(--text-accent);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.yh-ov-related-add {
+  margin-left: 8px;
+  font-size: 0.9em;
+}
+
+.yh-ov-related-remove {
+  margin-left: auto;
+  font-size: 0.9em;
+}
+
+.yh-ov-related-reason.is-manual {
+  color: var(--text-muted);
 }
 
 /* 相关行：确认关联（写入共享标签）与已关联状态 */

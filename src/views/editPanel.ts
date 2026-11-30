@@ -1,7 +1,8 @@
 /**
  * [INPUT]: 宿主给的锚点元素、views/popoverPlacement 的桌面定位纯函数、views/tagInput 的标签输入组件、Platform
  * [OUTPUT]: FloatingPanel（定位 / 点外关闭 / Esc / 键盘避让 / 视口重排 / 单例）、
- *           openTagEditorPanel（标签）、openNoteEditorPanel（想法）、dismissFloatingPanel 与 activeFloatingPanel
+ *           openTagEditorPanel（标签）、openNoteEditorPanel（想法）、openAnnotationPickerPanel（手动添加相关）、
+ *           dismissFloatingPanel 与 activeFloatingPanel
  * [POS]: views 模块所有「点卡片上的按钮唤起的编辑」的唯一宿主。
  *        铁律：面板挂在 document.body，**绝不进入 .yh-ov-list 的 DOM**——
  *        卡片高度因此不会因为开编辑器而变化（列表零抖动），整表重绘也删不掉输入框。
@@ -356,6 +357,100 @@ export function openTagEditorPanel(options: TagEditorPanelOptions): FloatingPane
       options.onClose?.(reason);
     },
   });
+  adopt(panel);
+  panel.open();
+  return panel;
+}
+
+/** 手动添加相关的候选项：key 由宿主自行解释（通常「路径 + 批注 id」） */
+export interface PickerItem {
+  key: string;
+  text: string;
+  fileName: string;
+}
+
+export interface AnnotationPickerPanelOptions {
+  anchor: HTMLElement;
+  items: readonly PickerItem[];
+  onPick: (item: PickerItem) => void;
+  onClose?: (reason: PanelCloseReason) => void;
+}
+
+/**
+ * 批注选择器：搜索框 + 候选列表，点一项交给宿主落库。
+ * 与标签/想法面板共用浮动外壳（含键盘避让），节点在 body 上、不进列表 DOM。
+ */
+export function openAnnotationPickerPanel(options: AnnotationPickerPanelOptions): FloatingPanel {
+  activePanel?.dismiss("programmatic");
+
+  let panel: FloatingPanel;
+  let search: HTMLInputElement | null = null;
+  let list: HTMLElement | null = null;
+
+  const paint = (query: string): void => {
+    if (!list) {
+      return;
+    }
+    list.empty();
+    const q = query.trim().toLowerCase();
+    const matches = options.items.filter(
+      (item) => !q || item.text.toLowerCase().includes(q) || item.fileName.toLowerCase().includes(q),
+    );
+    // 候选按需铺：全库几百上千条时先给 50 条，继续输入自然收敛
+    for (const item of matches.slice(0, 50)) {
+      const row = list.createDiv({ cls: "yh-float-picker-item", attr: { role: "button", tabindex: "0" } });
+      row.createSpan({ cls: "yh-float-picker-text", text: item.text });
+      row.createSpan({ cls: "yh-float-picker-file", text: item.fileName });
+      const pick = (): void => {
+        panel.dismiss("programmatic");
+        options.onPick(item);
+      };
+      row.addEventListener("click", pick);
+      row.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          pick();
+        }
+      });
+    }
+    if (matches.length === 0) {
+      list.createDiv({ cls: "yh-float-picker-empty", text: q ? "没有匹配的批注" : "暂无可选批注" });
+    }
+  };
+
+  panel = new FloatingPanel({
+    anchor: options.anchor,
+    width: 360,
+    className: "yh-float-panel--picker",
+    build: (host) => {
+      search = host.createEl("input", {
+        cls: "yh-float-picker-search",
+        attr: { type: "search", placeholder: "搜索批注内容或文件名…", "aria-label": "搜索要关联的批注" },
+      });
+      list = host.createDiv({ cls: "yh-float-picker-list" });
+      paint("");
+      search.addEventListener("input", () => paint(search!.value));
+      search.addEventListener("keydown", (event) => {
+        // IME 选词阶段的 Enter 必须还给输入法；keyCode 229 是安卓 WebView 兜底
+        if (event.isComposing || event.keyCode === 229) {
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          const first = list?.querySelector<HTMLElement>(".yh-float-picker-item");
+          first?.click();
+        }
+      });
+      return () => search?.focus();
+    },
+    onClose: (reason) => {
+      if (activePanel === panel) {
+        activePanel = null;
+      }
+      options.onClose?.(reason);
+    },
+  });
+
   adopt(panel);
   panel.open();
   return panel;

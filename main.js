@@ -9241,21 +9241,47 @@ function buildTagSuggestions(existingTags, markdownBasenames, obsidianTags = [],
 
 // src/views/relatedBlock.ts
 function renderRelatedBlock(root, self, host) {
+  const box = root.createEl("details", { cls: "yh-ov-related" });
+  const summary = box.createEl("summary");
+  const label = summary.createSpan({ cls: "yh-ov-related-summary-label", text: "\u76F8\u5173\u6761\u76EE" });
+  if (host.onAddManual) {
+    const add = summary.createSpan({
+      cls: "yh-ov-related-add",
+      text: "+ \u6DFB\u52A0\u76F8\u5173",
+      attr: { role: "button", tabindex: "0", "aria-label": "\u624B\u52A8\u6DFB\u52A0\u76F8\u5173\u6279\u6CE8" }
+    });
+    const openPicker = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      host.onAddManual?.(add);
+    };
+    add.addEventListener("click", openPicker);
+    add.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") {
+        return;
+      }
+      openPicker(event);
+    });
+  }
+  const list = box.createDiv({ cls: "yh-ov-related-list" });
   void host.load().then((hits) => {
-    if (hits.length === 0) {
+    if (hits.length === 0 && !host.onAddManual) {
+      box.remove();
       return;
     }
-    paint(root, self, hits, host);
-  }).catch(() => void 0);
+    label.setText(hits.length > 0 ? `\u76F8\u5173\u7684 ${hits.length} \u6761` : "\u76F8\u5173\u6761\u76EE");
+    paint(box, list, self, hits, host);
+  }).catch(() => {
+    if (!host.onAddManual) {
+      box.remove();
+    }
+  });
 }
 var RELATED_TEXT_COLLAPSE_LENGTH = 80;
 function shouldCollapseRelatedText(text) {
   return text.trim().length > RELATED_TEXT_COLLAPSE_LENGTH;
 }
-function paint(root, self, hits, host) {
-  const box = root.createEl("details", { cls: "yh-ov-related" });
-  box.createEl("summary", { text: `\u76F8\u5173\u7684 ${hits.length} \u6761` });
-  const list = box.createDiv({ cls: "yh-ov-related-list" });
+function paint(box, list, self, hits, host) {
   let painted = false;
   const paintRows = () => {
     if (painted) {
@@ -9305,8 +9331,31 @@ function renderHitRow(parent, self, hit, host) {
     });
   }
   const meta = row.createDiv({ cls: "yh-ov-related-meta" });
-  meta.createSpan({ cls: "yh-ov-related-reason", text: `\u90FD\u63D0\u5230\u300C${hit.reasons.join("\u300D\u300C")}\u300D` });
+  if (hit.manual) {
+    meta.createSpan({ cls: "yh-ov-related-reason is-manual", text: "\u624B\u52A8\u5173\u8054" });
+  } else if (hit.reasons.length > 0) {
+    meta.createSpan({ cls: "yh-ov-related-reason", text: `\u90FD\u63D0\u5230\u300C${hit.reasons.join("\u300D\u300C")}\u300D` });
+  }
   meta.createSpan({ cls: "yh-ov-related-file", text: host.fileName(hit.card) });
+  if (hit.manual && host.onRemoveManual) {
+    const remove = meta.createSpan({
+      cls: "yh-ov-related-remove",
+      text: "\u79FB\u9664",
+      attr: { role: "button", tabindex: "0", "aria-label": "\u79FB\u9664\u8FD9\u6761\u624B\u52A8\u5173\u8054" }
+    });
+    const doRemove = (event) => {
+      event.stopPropagation();
+      runMutation(host.onRemoveManual?.(hit.manual), host);
+    };
+    remove.addEventListener("click", doRemove);
+    remove.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") {
+        return;
+      }
+      event.preventDefault();
+      doRemove(event);
+    });
+  }
   for (const tag of sharedTags(self, hit.card)) {
     const chip = meta.createSpan({
       cls: "yh-ov-related-chip",
@@ -9614,11 +9663,12 @@ function renderTagRowContent(row, card, host, repaint) {
   });
 }
 function renderRelations(root, card, host) {
-  if (card.relations.length === 0) {
+  const visible = card.relations.filter((relation) => relation.type !== "related");
+  if (visible.length === 0) {
     return;
   }
   const box = root.createDiv({ cls: "yh-ov-relations" });
-  for (const relation of card.relations) {
+  for (const relation of visible) {
     const row = box.createDiv({ cls: `yh-ov-rel yh-ov-rel--${relation.type}` });
     const jump = host.onJumpRelation;
     if (jump) {
@@ -9748,7 +9798,8 @@ function relationTypeLabel(type) {
     supports: "\u652F\u6301",
     refutes: "\u53CD\u9A73",
     example: "\u4E3E\u4F8B",
-    extends: "\u5EF6\u4F38"
+    extends: "\u5EF6\u4F38",
+    related: "\u76F8\u5173"
   };
   return labels[type] ?? type;
 }
@@ -10195,6 +10246,75 @@ function openTagEditorPanel(options) {
       }
       if (reason !== "escape") {
         handle?.flush();
+      }
+      options.onClose?.(reason);
+    }
+  });
+  adopt(panel);
+  panel.open();
+  return panel;
+}
+function openAnnotationPickerPanel(options) {
+  activePanel?.dismiss("programmatic");
+  let panel;
+  let search2 = null;
+  let list = null;
+  const paint2 = (query) => {
+    if (!list) {
+      return;
+    }
+    list.empty();
+    const q2 = query.trim().toLowerCase();
+    const matches = options.items.filter(
+      (item) => !q2 || item.text.toLowerCase().includes(q2) || item.fileName.toLowerCase().includes(q2)
+    );
+    for (const item of matches.slice(0, 50)) {
+      const row = list.createDiv({ cls: "yh-float-picker-item", attr: { role: "button", tabindex: "0" } });
+      row.createSpan({ cls: "yh-float-picker-text", text: item.text });
+      row.createSpan({ cls: "yh-float-picker-file", text: item.fileName });
+      const pick = () => {
+        panel.dismiss("programmatic");
+        options.onPick(item);
+      };
+      row.addEventListener("click", pick);
+      row.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          pick();
+        }
+      });
+    }
+    if (matches.length === 0) {
+      list.createDiv({ cls: "yh-float-picker-empty", text: q2 ? "\u6CA1\u6709\u5339\u914D\u7684\u6279\u6CE8" : "\u6682\u65E0\u53EF\u9009\u6279\u6CE8" });
+    }
+  };
+  panel = new FloatingPanel({
+    anchor: options.anchor,
+    width: 360,
+    className: "yh-float-panel--picker",
+    build: (host) => {
+      search2 = host.createEl("input", {
+        cls: "yh-float-picker-search",
+        attr: { type: "search", placeholder: "\u641C\u7D22\u6279\u6CE8\u5185\u5BB9\u6216\u6587\u4EF6\u540D\u2026", "aria-label": "\u641C\u7D22\u8981\u5173\u8054\u7684\u6279\u6CE8" }
+      });
+      list = host.createDiv({ cls: "yh-float-picker-list" });
+      paint2("");
+      search2.addEventListener("input", () => paint2(search2.value));
+      search2.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.keyCode === 229) {
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          const first = list?.querySelector(".yh-float-picker-item");
+          first?.click();
+        }
+      });
+      return () => search2?.focus();
+    },
+    onClose: (reason) => {
+      if (activePanel === panel) {
+        activePanel = null;
       }
       options.onClose?.(reason);
     }
@@ -14347,7 +14467,8 @@ var RELATION_TYPE_LABEL = {
   supports: "\u652F\u6301",
   refutes: "\u53CD\u9A73",
   example: "\u4E3E\u4F8B",
-  extends: "\u5EF6\u4F38"
+  extends: "\u5EF6\u4F38",
+  related: "\u76F8\u5173"
 };
 function renderRelationTarget(relation, selfPath, resolveTargetNote) {
   const blockId = `${relation.targetMode}-${relation.targetId}`;
@@ -16298,6 +16419,25 @@ var RelationModel = class {
   /** 快照是否可直接复用：同版本、已构建且未过期 */
   isReady() {
     return this.isCurrent() && Date.now() - this.builtAt < CACHE_TTL_MS;
+  }
+  /**
+   * 全库卡片（手动添加相关的候选来源）。
+   * TTL 只约束「算法命中是否要重算」，不约束卡片列表本身：同版本构建出来的卡就是全库事实，
+   * 过了 30 秒依然可用来挑候选。否则冷启动点早了/挂机点晚了都会得到空选择器。
+   * invalidate 会把 version 置 -1，此时仍返回空，不会给出过期数据。
+   */
+  allCards() {
+    return this.isCurrent() ? this.entries.map((entry) => entry.card) : [];
+  }
+  /**
+   * 按关系快照里的 路径 + 批注 id 找回目标卡；目标已删时返回 null（关系区仍可显示快照）。
+   * 同样不受 TTL 限制——手动关系存的是长期锚点，不能因为看总览超过 30 秒就变得不可跳转。
+   */
+  findCard(targetPath, targetId) {
+    if (!this.isCurrent()) {
+      return null;
+    }
+    return this.entries.find((entry) => entry.card.sourcePath === targetPath && entry.card.id === targetId)?.card ?? null;
   }
   /**
    * 构建（或复用）快照。documents 是全库时直接复用，当前文件模式则补拉全库——
@@ -24024,9 +24164,54 @@ ${lines.slice(0, 8).join("\n")}`);
   invalidateRelations() {
     this.relationModel().invalidate();
   }
-  /** 同步取命中：快照未就绪时返回空数组，不阻塞渲染 */
+  /**
+   * 同步取命中：快照未就绪时返回空数组，不阻塞渲染。
+   * 手动「相关」来自批注自身的 relations，即使快照没算出来也要在，
+   * 否则刚加完的一条会随算法重算一起消失。
+   */
   getRelatedCards(card) {
-    return this.settings.contentRelations ? this.relationModel().getRelated(card) : [];
+    const auto = this.settings.contentRelations ? this.relationModel().getRelated(card) : [];
+    return this.mergeManualHits(card, auto);
+  }
+  /** 算法命中 + 手动相关合并：手动排前、按目标卡去重（同一条手动关系优先于算法推荐） */
+  mergeManualHits(self, auto) {
+    const manual = [];
+    for (const relation of self.relations) {
+      if (relation.type !== "related") {
+        continue;
+      }
+      const target = this.relationModel().findCard(relation.targetPath, relation.targetId);
+      manual.push({
+        card: target ?? this.staleRelatedCard(relation),
+        reasons: [],
+        manual: relation
+      });
+    }
+    if (manual.length === 0) {
+      return [...auto];
+    }
+    const keys = new Set(manual.map((hit) => `${hit.card.sourcePath}#${hit.card.id}`));
+    return [...manual, ...auto.filter((hit) => !keys.has(`${hit.card.sourcePath}#${hit.card.id}`))];
+  }
+  /** 目标已删的手动相关：只留一行带文件名的快照，card 标成不可跳（fileOf 取不到即禁用） */
+  staleRelatedCard(relation) {
+    return {
+      id: relation.targetId,
+      kind: "highlight",
+      mode: relation.targetMode,
+      sourcePath: relation.targetPath,
+      color: "yellow",
+      text: relation.targetQuote ?? "\uFF08\u539F\u6587\u5DF2\u4E0D\u53EF\u7528\uFF09",
+      content: "",
+      createdAt: relation.createdAt,
+      startOffset: relation.targetOffset ?? 0,
+      pageNumber: relation.targetPage ?? null,
+      isCode: false,
+      tags: [],
+      relations: [],
+      highlight: null,
+      note: null
+    };
   }
   /** 标签编辑器的「按内容推荐」候选（只从历史里挑，不发明新词） */
   getRecommendedTags(card) {
@@ -24077,10 +24262,10 @@ ${lines.slice(0, 8).join("\n")}`);
   /** 浮层用：命中可能还没算过，先确保全库快照就绪 */
   async relatedHitsFor(card) {
     if (!this.settings.contentRelations) {
-      return [];
+      return this.mergeManualHits(card, []);
     }
     await this.relationModel().prepare([]);
-    return this.relationModel().getRelated(card);
+    return this.mergeManualHits(card, this.relationModel().getRelated(card));
   }
   /** 关联候选：命中最长短语优先，其后是历史用过的标签；已共享的不再作为候选 */
   relatedCandidates(self, other, reasons) {
@@ -24156,8 +24341,86 @@ ${lines.slice(0, 8).join("\n")}`);
       onJump: (target) => void this.jumpToCard(target),
       onConfirm: (other, tag, type) => this.confirmRelationTag(self, other, tag, type),
       onRemoveSharedTag: (other, tag) => this.removeSharedRelationTag(self, other, tag),
+      onAddManual: (anchor) => this.openManualRelatedPicker(self, anchor),
+      onRemoveManual: (relation) => this.removeManualRelation(self, relation),
       relationTypes: RELATION_TYPES
     };
+  }
+  /** 手动添加相关：从全库快照挑一条，只写有向关系、不写共享标签 */
+  async openManualRelatedPicker(self, anchor) {
+    if (!this.relationModel().isCurrent()) {
+      try {
+        await this.relationModel().prepare([]);
+      } catch {
+        new import_obsidian23.Notice("\u76F8\u5173\u6279\u6CE8\u7D22\u5F15\u8BFB\u53D6\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5");
+        return;
+      }
+    }
+    if (!anchor.isConnected) {
+      new import_obsidian23.Notice("\u5217\u8868\u5DF2\u5237\u65B0\uFF0C\u8BF7\u91CD\u65B0\u70B9\u51FB\u300C\u6DFB\u52A0\u76F8\u5173\u300D");
+      return;
+    }
+    const cards = this.relationModel().allCards();
+    if (cards.length === 0) {
+      new import_obsidian23.Notice("\u5F53\u524D\u5E93\u91CC\u8FD8\u6CA1\u6709\u53EF\u5173\u8054\u7684\u6279\u6CE8");
+      return;
+    }
+    const linked = new Set(self.relations.map((relation) => `${relation.targetPath}#${relation.targetId}`));
+    const candidates = cards.filter(
+      (card) => !(card.sourcePath === self.sourcePath && card.id === self.id) && !linked.has(`${card.sourcePath}#${card.id}`)
+    );
+    const byKey = /* @__PURE__ */ new Map();
+    const items = candidates.map((card) => {
+      const key = `${card.sourcePath}${card.id}`;
+      byKey.set(key, card);
+      return {
+        key,
+        text: card.text.replace(/\s+/g, " ").trim().slice(0, 80) || "\uFF08\u65E0\u6458\u5F55\uFF09",
+        fileName: this.fileOf(card.sourcePath)?.name ?? card.sourcePath
+      };
+    });
+    if (items.length === 0) {
+      new import_obsidian23.Notice("\u6CA1\u6709\u53EF\u6DFB\u52A0\u7684\u6279\u6CE8\uFF1A\u5E93\u91CC\u53EA\u6709\u8FD9\u4E00\u6761\uFF0C\u6216\u5176\u4F59\u6279\u6CE8\u90FD\u5DF2\u5173\u8054");
+      return;
+    }
+    openAnnotationPickerPanel({
+      anchor,
+      items,
+      onPick: (item) => {
+        const target = byKey.get(item.key);
+        if (target) {
+          void this.addManualRelation(self, target);
+        }
+      }
+    });
+  }
+  async addManualRelation(self, target) {
+    const file = this.fileOf(self.sourcePath);
+    if (!file) {
+      new import_obsidian23.Notice("\u6E90\u6587\u4EF6\u7F3A\u5931\uFF0C\u65E0\u6CD5\u6DFB\u52A0\u76F8\u5173\u6761\u76EE");
+      return;
+    }
+    try {
+      await this.store.addRelation(file, self.id, {
+        targetPath: target.sourcePath,
+        targetId: target.id,
+        targetMode: target.mode,
+        type: "related",
+        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+        ...relationAnchorOf(target)
+      });
+      this.invalidateRelations();
+      new import_obsidian23.Notice("\u5DF2\u6DFB\u52A0\u76F8\u5173\u6761\u76EE");
+      await this.refreshAnnotations();
+    } catch (error) {
+      console.warn("yh-inklight: \u6DFB\u52A0\u76F8\u5173\u6761\u76EE\u5931\u8D25", error);
+      new import_obsidian23.Notice("\u6DFB\u52A0\u76F8\u5173\u6761\u76EE\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001");
+    }
+  }
+  /** 移除手动相关：与解除关系一致双侧断链，避免对方卡片留下孤儿行 */
+  async removeManualRelation(self, relation) {
+    await this.removeRelationFor(self.sourcePath, self.id, relation);
+    this.invalidateRelations();
   }
   /** 卡片的标签 refs：高亮与其笔记共享同一份标签数组，写入时两者都要覆盖 */
   tagRefsOf(card) {

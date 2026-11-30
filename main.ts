@@ -37,6 +37,7 @@ import { ANNOTATION_SIDEBAR_VIEW, AnnotationSidebarView } from "./src/views/side
 import { findOpenEpubLeaf, openAnnotationTarget } from "./src/views/navigation";
 import { RelationModel } from "./src/views/relationModel";
 import { filterSharedCandidates, RelatedBlockHost, RelatedHitView } from "./src/views/relatedBlock";
+import { openAnnotationPickerPanel } from "./src/views/editPanel";
 import type { TagRef } from "./src/storage/annotationStore";
 import { parseSourceLinkParams, refineOffset, SourceLinkTarget } from "./src/storage/sourceLink";
 import { StickyNoteLane } from "./src/views/stickyNoteLane";
@@ -1818,9 +1819,57 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     this.relationModel().invalidate();
   }
 
-  /** 同步取命中：快照未就绪时返回空数组，不阻塞渲染 */
+  /**
+   * 同步取命中：快照未就绪时返回空数组，不阻塞渲染。
+   * 手动「相关」来自批注自身的 relations，即使快照没算出来也要在，
+   * 否则刚加完的一条会随算法重算一起消失。
+   */
   getRelatedCards(card: SidebarCard): RelatedHitView[] {
-    return this.settings.contentRelations ? this.relationModel().getRelated(card) : [];
+    const auto = this.settings.contentRelations ? this.relationModel().getRelated(card) : [];
+    return this.mergeManualHits(card, auto);
+  }
+
+  /** 算法命中 + 手动相关合并：手动排前、按目标卡去重（同一条手动关系优先于算法推荐） */
+  private mergeManualHits(self: SidebarCard, auto: readonly RelatedHitView[]): RelatedHitView[] {
+    const manual: RelatedHitView[] = [];
+    for (const relation of self.relations) {
+      if (relation.type !== "related") {
+        continue;
+      }
+      // 目标已删时按快照显示文字，但不能跳——findCard 拿不到就不给 card，走快照行
+      const target = this.relationModel().findCard(relation.targetPath, relation.targetId);
+      manual.push({
+        card: target ?? this.staleRelatedCard(relation),
+        reasons: [],
+        manual: relation,
+      });
+    }
+    if (manual.length === 0) {
+      return [...auto];
+    }
+    const keys = new Set(manual.map((hit) => `${hit.card.sourcePath}#${hit.card.id}`));
+    return [...manual, ...auto.filter((hit) => !keys.has(`${hit.card.sourcePath}#${hit.card.id}`))];
+  }
+
+  /** 目标已删的手动相关：只留一行带文件名的快照，card 标成不可跳（fileOf 取不到即禁用） */
+  private staleRelatedCard(relation: AnnotationRelation): SidebarCard {
+    return {
+      id: relation.targetId,
+      kind: "highlight",
+      mode: relation.targetMode,
+      sourcePath: relation.targetPath,
+      color: "yellow",
+      text: relation.targetQuote ?? "（原文已不可用）",
+      content: "",
+      createdAt: relation.createdAt,
+      startOffset: relation.targetOffset ?? 0,
+      pageNumber: relation.targetPage ?? null,
+      isCode: false,
+      tags: [],
+      relations: [],
+      highlight: null,
+      note: null,
+    } as unknown as SidebarCard;
   }
 
   /** 标签编辑器的「按内容推荐」候选（只从历史里挑，不发明新词） */
@@ -1882,10 +1931,10 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   /** 浮层用：命中可能还没算过，先确保全库快照就绪 */
   private async relatedHitsFor(card: SidebarCard): Promise<RelatedHitView[]> {
     if (!this.settings.contentRelations) {
-      return [];
+      return this.mergeManualHits(card, []);
     }
     await this.relationModel().prepare([]);
-    return this.relationModel().getRelated(card);
+    return this.mergeManualHits(card, this.relationModel().getRelated(card));
   }
 
   /** 关联候选：命中最长短语优先，其后是历史用过的标签；已共享的不再作为候选 */
@@ -1976,8 +2025,92 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       onJump: (target) => void this.jumpToCard(target),
       onConfirm: (other, tag, type) => this.confirmRelationTag(self, other, tag, type),
       onRemoveSharedTag: (other, tag) => this.removeSharedRelationTag(self, other, tag),
+      onAddManual: (anchor) => this.openManualRelatedPicker(self, anchor),
+      onRemoveManual: (relation) => this.removeManualRelation(self, relation),
       relationTypes: RELATION_TYPES,
     };
+  }
+
+  /** 手动添加相关：从全库快照挑一条，只写有向关系、不写共享标签 */
+  private async openManualRelatedPicker(self: SidebarCard, anchor: HTMLElement): Promise<void> {
+    // 入口先于命中计算渲染，点击时快照可能还没构建、也可能已被写操作失效；按需补一次。
+    // 已有同版本快照就直接用，不再因 30 秒 TTL 重建——TTL 只管算法命中，不挡手动挑卡。
+    if (!this.relationModel().isCurrent()) {
+      try {
+        await this.relationModel().prepare([]);
+      } catch {
+        new Notice("相关批注索引读取失败，请稍后再试");
+        return;
+      }
+    }
+    // 等待期间列表若被重绘，锚点已脱离文档，浮层会定位到 (0,0) 后被当成滚出视口关掉
+    if (!anchor.isConnected) {
+      new Notice("列表已刷新，请重新点击「添加相关」");
+      return;
+    }
+    const cards = this.relationModel().allCards();
+    if (cards.length === 0) {
+      new Notice("当前库里还没有可关联的批注");
+      return;
+    }
+    const linked = new Set(self.relations.map((relation) => `${relation.targetPath}#${relation.targetId}`));
+    const candidates = cards.filter(
+      (card) => !(card.sourcePath === self.sourcePath && card.id === self.id) && !linked.has(`${card.sourcePath}#${card.id}`),
+    );
+    const byKey = new Map<string, SidebarCard>();
+    const items = candidates.map((card) => {
+      const key = `${card.sourcePath}\u0001${card.id}`;
+      byKey.set(key, card);
+      return {
+        key,
+        text: card.text.replace(/\s+/g, " ").trim().slice(0, 80) || "（无摘录）",
+        fileName: this.fileOf(card.sourcePath)?.name ?? card.sourcePath,
+      };
+    });
+    if (items.length === 0) {
+      new Notice("没有可添加的批注：库里只有这一条，或其余批注都已关联");
+      return;
+    }
+    openAnnotationPickerPanel({
+      anchor,
+      items,
+      onPick: (item) => {
+        const target = byKey.get(item.key);
+        if (target) {
+          void this.addManualRelation(self, target);
+        }
+      },
+    });
+  }
+
+  private async addManualRelation(self: SidebarCard, target: SidebarCard): Promise<void> {
+    const file = this.fileOf(self.sourcePath);
+    if (!file) {
+      new Notice("源文件缺失，无法添加相关条目");
+      return;
+    }
+    try {
+      await this.store.addRelation(file, self.id, {
+        targetPath: target.sourcePath,
+        targetId: target.id,
+        targetMode: target.mode,
+        type: "related",
+        createdAt: new Date().toISOString(),
+        ...relationAnchorOf(target),
+      });
+      this.invalidateRelations();
+      new Notice("已添加相关条目");
+      await this.refreshAnnotations();
+    } catch (error) {
+      console.warn("yh-inklight: 添加相关条目失败", error);
+      new Notice("添加相关条目失败，请检查写入权限或同步状态");
+    }
+  }
+
+  /** 移除手动相关：与解除关系一致双侧断链，避免对方卡片留下孤儿行 */
+  private async removeManualRelation(self: SidebarCard, relation: AnnotationRelation): Promise<void> {
+    await this.removeRelationFor(self.sourcePath, self.id, relation);
+    this.invalidateRelations();
   }
 
   /** 卡片的标签 refs：高亮与其笔记共享同一份标签数组，写入时两者都要覆盖 */

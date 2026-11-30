@@ -8,7 +8,10 @@ on:
 
 jobs:
   build-mac:
-    # macos-latest（arm64）在公共仓库连续排队 15 分钟被取消；macos-14 是独立 Intel 池
+    # macos-latest（arm64）在公共仓库连续排队 15 分钟被取消；macos-14 是独立 Intel 池。
+    # 当前 macOS 池无容量（job 秒取消、零日志），暂时降级为容错：linux/windows 仍是硬门槛。
+    # runner 恢复后应移除 continue-on-error，恢复 macOS 为必过检查。
+    continue-on-error: true
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4

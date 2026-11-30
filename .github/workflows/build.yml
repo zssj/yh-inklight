@@ -8,7 +8,8 @@ on:
 
 jobs:
   build-mac:
-    runs-on: macos-latest
+    # macos-latest（arm64）在公共仓库连续排队 15 分钟被取消；macos-14 是独立 Intel 池
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

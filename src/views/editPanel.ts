@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 宿主给的锚点元素、views/popoverPlacement 的桌面定位纯函数、views/tagInput 的标签输入组件、Platform
- * [OUTPUT]: FloatingPanel（定位 / 点外关闭 / Esc / 键盘避让 / 视口重排 / 单例）、
+ * [OUTPUT]: FloatingPanel（定位 / 点外关闭 / Esc / 键盘与输入法候选栏避让 / 视口重排 / 单例）、
  *           openTagEditorPanel（标签）、openNoteEditorPanel（想法）、openAnnotationPickerPanel（手动添加相关）、
  *           dismissFloatingPanel 与 activeFloatingPanel
  * [POS]: views 模块所有「点卡片上的按钮唤起的编辑」的唯一宿主。
@@ -21,6 +21,12 @@ export type PanelCloseReason = "outside" | "escape" | "anchor-gone" | "programma
 
 /** 面板与屏幕边缘的最小留白 */
 const EDGE = 12;
+/**
+ * 中文输入法候选栏在可视区底部占用的高度。
+ * 候选栏是系统窗口、不在 DOM 里测不到；键盘弹起时从可用区底部预留这段，
+ * 否则面板贴着可视区底边，输入框下半部与保存按钮正好被候选栏盖住。
+ */
+const IME_CANDIDATE_INSET = 48;
 /** 打开后这段时间内的 pointerdown 不判「点外面」：软键盘弹出时移动端 WebView 会补发一次 target=body 的 pointerdown */
 const OPEN_GRACE_MS = 700;
 
@@ -44,10 +50,12 @@ function virtualKeyboardOf(): VirtualKeyboardLike | undefined {
  * EpubNoteModal.setupKeyboardAwareness 同一套多路测量：vv 高度未收缩但
  * virtualKeyboard.boundingRect 有值时，用 innerHeight − 键盘高度估算可用区。
  */
-function visualViewportRect(): PopoverRect {
+function visualViewportRect(imeInset = 0): PopoverRect {
   const vv = window.visualViewport;
   if (!vv) {
-    return viewportRect();
+    const fallback = viewportRect();
+    fallback.bottom -= imeInset;
+    return fallback;
   }
   const innerH = window.innerHeight;
   const vkH = virtualKeyboardOf()?.boundingRect?.height ?? 0;
@@ -59,7 +67,7 @@ function visualViewportRect(): PopoverRect {
     left: vv.offsetLeft + EDGE,
     top: vv.offsetTop + EDGE,
     right: vv.offsetLeft + vv.width - EDGE,
-    bottom: vv.offsetTop + height - EDGE,
+    bottom: vv.offsetTop + height - EDGE - imeInset,
   };
 }
 
@@ -95,6 +103,8 @@ export class FloatingPanel {
   private keydownHandler: ((event: KeyboardEvent) => void) | null = null;
   /** 键盘动画期间的延迟重测 timer，关闭面板时一并清掉 */
   private keyboardTimers: number[] = [];
+  /** 移动端输入框聚焦后为输入法候选栏预留的底部空间；收键盘后归零 */
+  private imeInset = 0;
   private readonly handleViewportChange = (event?: Event): void => {
     // 面板自己的内部滚动不改变它相对锚点的位置，重排一次纯属浪费
     if (event?.target instanceof Node && this.el.contains(event.target)) {
@@ -107,8 +117,26 @@ export class FloatingPanel {
     if (!(event.target instanceof Node) || !this.el.contains(event.target)) {
       return;
     }
+    // 候选栏浮在可视区底边、vv/vk 都不上报它：聚焦即预留，面板整体离开覆盖区。
+    // 桌面没有输入法遮挡问题，不预留（否则普通中文输入法打字时面板会白往上跳）。
+    if (Platform.isMobile) {
+      this.imeInset = IME_CANDIDATE_INSET;
+    }
     this.keyboardTimers.push(window.setTimeout(() => this.schedulePlace(), 120));
     this.keyboardTimers.push(window.setTimeout(() => this.schedulePlace(), 450));
+    // 慢速输入法键盘动画可超过 450ms，补一次晚重测兜底
+    this.keyboardTimers.push(window.setTimeout(() => this.schedulePlace(), 700));
+  };
+  /** 焦点离开面板（收键盘）后撤销预留，面板回到正常可视区底边 */
+  private readonly handleFocusOut = (event: FocusEvent): void => {
+    if (event.relatedTarget instanceof Node && this.el.contains(event.relatedTarget)) {
+      return;
+    }
+    if (this.imeInset === 0) {
+      return;
+    }
+    this.imeInset = 0;
+    this.schedulePlace();
   };
 
   constructor(options: FloatingPanelOptions) {
@@ -183,7 +211,7 @@ export class FloatingPanel {
     }
     // 移动端的可用区必须是**可视视口**（键盘弹起时它比 innerHeight 矮），
     // 否则面板会算进被键盘盖住的那一块里，看起来像「点完什么都没出现」。
-    const bounds = Platform.isMobile ? visualViewportRect() : viewportRect();
+    const bounds = Platform.isMobile ? visualViewportRect(this.imeInset) : viewportRect();
     this.placeAnchored(bounds);
   }
 
@@ -239,6 +267,7 @@ export class FloatingPanel {
     // Android WebView 里 visualViewport 事件可能漏发；virtualKeyboard 是键盘几何的精确来源
     virtualKeyboardOf()?.addEventListener?.("geometrychange", this.handleViewportChange);
     document.addEventListener("focusin", this.handleFocusIn);
+    document.addEventListener("focusout", this.handleFocusOut);
     // 捕获阶段收列表滚动：锚点会跟着列表走，面板得跟上
     document.addEventListener("scroll", this.handleViewportChange, true);
     if (typeof ResizeObserver !== "undefined") {
@@ -253,6 +282,7 @@ export class FloatingPanel {
     window.visualViewport?.removeEventListener("scroll", this.handleViewportChange);
     virtualKeyboardOf()?.removeEventListener?.("geometrychange", this.handleViewportChange);
     document.removeEventListener("focusin", this.handleFocusIn);
+    document.removeEventListener("focusout", this.handleFocusOut);
     document.removeEventListener("scroll", this.handleViewportChange, true);
     for (const timer of this.keyboardTimers) {
       window.clearTimeout(timer);

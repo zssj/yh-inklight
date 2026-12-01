@@ -10016,14 +10016,17 @@ function computePopoverPlacement(avoid, size, bounds) {
 
 // src/views/editPanel.ts
 var EDGE2 = 12;
+var IME_CANDIDATE_INSET = 48;
 var OPEN_GRACE_MS = 700;
 function virtualKeyboardOf() {
   return navigator.virtualKeyboard;
 }
-function visualViewportRect() {
+function visualViewportRect(imeInset = 0) {
   const vv = window.visualViewport;
   if (!vv) {
-    return viewportRect();
+    const fallback = viewportRect();
+    fallback.bottom -= imeInset;
+    return fallback;
   }
   const innerH = window.innerHeight;
   const vkH = virtualKeyboardOf()?.boundingRect?.height ?? 0;
@@ -10035,7 +10038,7 @@ function visualViewportRect() {
     left: vv.offsetLeft + EDGE2,
     top: vv.offsetTop + EDGE2,
     right: vv.offsetLeft + vv.width - EDGE2,
-    bottom: vv.offsetTop + height - EDGE2
+    bottom: vv.offsetTop + height - EDGE2 - imeInset
   };
 }
 var FloatingPanel = class {
@@ -10048,6 +10051,8 @@ var FloatingPanel = class {
     this.keydownHandler = null;
     /** 键盘动画期间的延迟重测 timer，关闭面板时一并清掉 */
     this.keyboardTimers = [];
+    /** 移动端输入框聚焦后为输入法候选栏预留的底部空间；收键盘后归零 */
+    this.imeInset = 0;
     this.handleViewportChange = (event) => {
       if (event?.target instanceof Node && this.el.contains(event.target)) {
         return;
@@ -10059,8 +10064,23 @@ var FloatingPanel = class {
       if (!(event.target instanceof Node) || !this.el.contains(event.target)) {
         return;
       }
+      if (import_obsidian5.Platform.isMobile) {
+        this.imeInset = IME_CANDIDATE_INSET;
+      }
       this.keyboardTimers.push(window.setTimeout(() => this.schedulePlace(), 120));
       this.keyboardTimers.push(window.setTimeout(() => this.schedulePlace(), 450));
+      this.keyboardTimers.push(window.setTimeout(() => this.schedulePlace(), 700));
+    };
+    /** 焦点离开面板（收键盘）后撤销预留，面板回到正常可视区底边 */
+    this.handleFocusOut = (event) => {
+      if (event.relatedTarget instanceof Node && this.el.contains(event.relatedTarget)) {
+        return;
+      }
+      if (this.imeInset === 0) {
+        return;
+      }
+      this.imeInset = 0;
+      this.schedulePlace();
     };
     this.options = options;
     this.el = document.body.createDiv({ cls: `yh-float-panel ${options.className ?? ""}`.trim() });
@@ -10122,7 +10142,7 @@ var FloatingPanel = class {
     if (this.closed || !this.el.isConnected) {
       return;
     }
-    const bounds = import_obsidian5.Platform.isMobile ? visualViewportRect() : viewportRect();
+    const bounds = import_obsidian5.Platform.isMobile ? visualViewportRect(this.imeInset) : viewportRect();
     this.placeAnchored(bounds);
   }
   /**
@@ -10163,6 +10183,7 @@ var FloatingPanel = class {
     window.visualViewport?.addEventListener("scroll", this.handleViewportChange);
     virtualKeyboardOf()?.addEventListener?.("geometrychange", this.handleViewportChange);
     document.addEventListener("focusin", this.handleFocusIn);
+    document.addEventListener("focusout", this.handleFocusOut);
     document.addEventListener("scroll", this.handleViewportChange, true);
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => this.schedulePlace());
@@ -10175,6 +10196,7 @@ var FloatingPanel = class {
     window.visualViewport?.removeEventListener("scroll", this.handleViewportChange);
     virtualKeyboardOf()?.removeEventListener?.("geometrychange", this.handleViewportChange);
     document.removeEventListener("focusin", this.handleFocusIn);
+    document.removeEventListener("focusout", this.handleFocusOut);
     document.removeEventListener("scroll", this.handleViewportChange, true);
     for (const timer of this.keyboardTimers) {
       window.clearTimeout(timer);

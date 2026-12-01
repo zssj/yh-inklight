@@ -205,6 +205,46 @@ describe("FloatingPanel 外壳", () => {
     Platform.isDesktop = true;
   });
 
+  it("移动端聚焦输入框：给输入法候选栏预留底部空间，面板整体离开覆盖区", () => {
+    Platform.isMobile = true;
+    Platform.isDesktop = false;
+    const anchor = button();
+    // 锚点被键盘顶出可视区时面板贴着可视区底边，正好压在候选栏上——这里就是要守的场景
+    anchor.getBoundingClientRect = () =>
+      ({ left: 0, top: -400, right: 20, bottom: -380, width: 20, height: 20, x: 0, y: -400, toJSON: () => ({}) }) as DOMRect;
+    const panel = openNoteEditorPanel({ anchor, value: "", onSave: () => undefined });
+    flushFrame();
+    const topBefore = parseFloat(panel.el.style.top);
+    expect(Number.isFinite(topBefore)).toBe(true);
+
+    const field = panel.el.querySelector<HTMLTextAreaElement>(".yh-float-panel-textarea")!;
+    field.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    vi.advanceTimersByTime(120);
+    flushFrame();
+
+    expect(parseFloat(panel.el.style.top), "预留候选栏后面板必须上移").toBeLessThan(topBefore);
+    panel.dismiss();
+    Platform.isMobile = false;
+    Platform.isDesktop = true;
+  });
+
+  it("桌面聚焦不预留候选栏空间（没有软键盘，面板不该白跳）", () => {
+    const anchor = button();
+    anchor.getBoundingClientRect = () =>
+      ({ left: 0, top: -400, right: 20, bottom: -380, width: 20, height: 20, x: 0, y: -400, toJSON: () => ({}) }) as DOMRect;
+    const panel = openNoteEditorPanel({ anchor, value: "", onSave: () => undefined });
+    flushFrame();
+    const topBefore = parseFloat(panel.el.style.top);
+
+    const field = panel.el.querySelector<HTMLTextAreaElement>(".yh-float-panel-textarea")!;
+    field.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    vi.advanceTimersByTime(120);
+    flushFrame();
+
+    expect(parseFloat(panel.el.style.top)).toBe(topBefore);
+    panel.dismiss();
+  });
+
   it("打开即收起时不再挂 document 监听（否则它会抢在真正的面板前面吃掉 Esc）", () => {
     const anchor = button();
     anchor.getBoundingClientRect = () =>

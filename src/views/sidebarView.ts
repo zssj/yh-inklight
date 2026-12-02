@@ -1289,9 +1289,15 @@ export class AnnotationSidebarView extends ItemView {
    * 「最新/最早优先」排序下，这张卡的新排名要等下一次整表重建才生效——刻意如此：
    * 保存一下就把它挪到列表另一头、还要连带重排滚动位置，比顺序晚一步更让人意外。
    */
-  private async refreshCardInPlace(previous: SidebarCard): Promise<boolean> {
+  /**
+   * 就地换掉列表里指定的卡片（关系写入后用：关系只改卡片内部，不该重建整表把浏览位置甩掉）。
+   * 任一张卡不在已渲染段或已被筛掉就整批放弃，让调用方回退到整表重建——
+   * 半更新状态会让 DOM 与指纹对不上。
+   */
+  async refreshCardsInPlace(cardIds: readonly string[]): Promise<boolean> {
+    const ids = Array.from(new Set(cardIds));
     const list = this.containerEl.querySelector<HTMLElement>(".yh-ov-list");
-    if (!list) {
+    if (!list || ids.length === 0) {
       return false;
     }
     // store.version 已变：这里会重算拍平结果并刷新 scopeCache，但不碰任何 DOM
@@ -1299,22 +1305,33 @@ export class AnnotationSidebarView extends ItemView {
     if (!scope) {
       return false;
     }
-    const next = scope.cards.find((card) => card.id === previous.id);
-    const target = Array.from(list.querySelectorAll<HTMLElement>(".yh-ov-card")).find(
-      (card) => card.dataset.id === previous.id,
-    );
-    if (!next || !target) {
-      return false;
+    const targets: Array<{ node: HTMLElement; card: SidebarCard }> = [];
+    for (const id of ids) {
+      const next = scope.cards.find((card) => card.id === id);
+      const node = Array.from(list.querySelectorAll<HTMLElement>(".yh-ov-card")).find(
+        (card) => card.dataset.id === id,
+      );
+      if (!next || !node) {
+        return false;
+      }
+      targets.push({ node, card: next });
     }
     if (this.plugin.settings.contentRelations) {
       // 卡片里的相关区取 prepared 快照，快照随 store.version 失效：不预热就会显示旧关系
       await this.plugin.prepareRelations(scope.documents);
     }
-    target.replaceWith(this.buildCardElement(next));
+    for (const { node, card } of targets) {
+      node.replaceWith(this.buildCardElement(card));
+    }
     this.renderCountLine(this.containerEl.children[1] ?? this.containerEl, scope.cards, scope.documents.length);
-    // 列表已与当前数据对齐：把指纹对上，面板关闭时的 requestRender 就不会白重建一次
+    // 列表已与当前数据对齐：把指纹对上，随后的 requestRender 就不会再白重建一次
     this.renderedKey = this.currentKey();
     return true;
+  }
+
+  /** 保存想法后用：只换那一张卡，不重建列表 */
+  private async refreshCardInPlace(previous: SidebarCard): Promise<boolean> {
+    return this.refreshCardsInPlace([previous.id]);
   }
   private async saveCardContent(file: TFile, card: SidebarCard, content: string): Promise<void> {
     if (card.note && card.mode === "pdf") {

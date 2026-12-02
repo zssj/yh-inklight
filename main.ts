@@ -525,6 +525,22 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   }
 
   /**
+   * 关系写入后就地刷新总览里受影响的卡片。
+   * 关系只动卡片内部的关系区，整表重建会让浏览位置甩到别处（「进度条跳变」）；
+   * 有卡片不在已渲染段时返回 false，由调用方走普通 refreshAnnotations 兜底重建。
+   */
+  private async refreshRelationCardsInPlace(cardIds: readonly string[]): Promise<boolean> {
+    let allOk = true;
+    for (const leaf of this.app.workspace.getLeavesOfType(ANNOTATION_SIDEBAR_VIEW)) {
+      const view = leaf.view;
+      if (view instanceof AnnotationSidebarView && !(await view.refreshCardsInPlace(cardIds))) {
+        allOk = false;
+      }
+    }
+    return allOk;
+  }
+
+  /**
    * 把 EPUB 外观设置（字号 / 行距 / 正文字体 / 统一正文）立即刷到所有已打开的电子书视图。
    * 设置页 onChange 调用，改完无需重开电子书。
    */
@@ -2100,7 +2116,8 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       });
       this.invalidateRelations();
       new Notice("已添加相关条目");
-      await this.refreshAnnotations();
+      const inPlace = await this.refreshRelationCardsInPlace([self.id]);
+      await this.refreshAnnotations({ lightweight: inPlace });
     } catch (error) {
       console.warn("yh-inklight: 添加相关条目失败", error);
       new Notice("添加相关条目失败，请检查写入权限或同步状态");
@@ -2196,7 +2213,8 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       this.invalidateRelations();
       const label = RELATION_TYPES.find(([type]) => type === relationType)?.[1];
       new Notice(label ? `已建立「${label}」关系，并共享标签「${tag}」` : `已用「${tag}」关联两侧批注`);
-      await this.refreshAnnotations();
+      const inPlace = await this.refreshRelationCardsInPlace([self.id, other.id]);
+      await this.refreshAnnotations({ lightweight: inPlace });
     } catch (error) {
       console.warn("yh-inklight: 写入关联标签失败", error);
       new Notice("关联标签写入失败，请检查写入权限或同步状态");
@@ -2237,7 +2255,8 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       }
       this.invalidateRelations();
       new Notice(`已断开关联标签「${rawTag}」`);
-      await this.refreshAnnotations();
+      const inPlace = await this.refreshRelationCardsInPlace([self.id, other.id]);
+      await this.refreshAnnotations({ lightweight: inPlace });
     } catch (error) {
       console.warn("yh-inklight: 断开关联标签失败", error);
       new Notice("断开关联失败，请检查写入权限或同步状态");
@@ -2387,7 +2406,8 @@ export default class OverlayAnnotationsPlugin extends Plugin {
         await this.store.removeRelation(target, relation.targetId, sourcePath, annotationId);
       }
       new Notice("已解除关系");
-      await this.refreshAnnotations();
+      const inPlace = await this.refreshRelationCardsInPlace([annotationId, relation.targetId]);
+      await this.refreshAnnotations({ lightweight: inPlace });
     } catch (error) {
       console.warn("yh-inklight: 解除关系失败", error);
       new Notice("解除关系失败，请检查写入权限或同步状态");

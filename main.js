@@ -15749,29 +15749,45 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
    * 「最新/最早优先」排序下，这张卡的新排名要等下一次整表重建才生效——刻意如此：
    * 保存一下就把它挪到列表另一头、还要连带重排滚动位置，比顺序晚一步更让人意外。
    */
-  async refreshCardInPlace(previous) {
+  /**
+   * 就地换掉列表里指定的卡片（关系写入后用：关系只改卡片内部，不该重建整表把浏览位置甩掉）。
+   * 任一张卡不在已渲染段或已被筛掉就整批放弃，让调用方回退到整表重建——
+   * 半更新状态会让 DOM 与指纹对不上。
+   */
+  async refreshCardsInPlace(cardIds) {
+    const ids = Array.from(new Set(cardIds));
     const list = this.containerEl.querySelector(".yh-ov-list");
-    if (!list) {
+    if (!list || ids.length === 0) {
       return false;
     }
     const scope = await this.loadScope();
     if (!scope) {
       return false;
     }
-    const next = scope.cards.find((card) => card.id === previous.id);
-    const target = Array.from(list.querySelectorAll(".yh-ov-card")).find(
-      (card) => card.dataset.id === previous.id
-    );
-    if (!next || !target) {
-      return false;
+    const targets = [];
+    for (const id of ids) {
+      const next = scope.cards.find((card) => card.id === id);
+      const node = Array.from(list.querySelectorAll(".yh-ov-card")).find(
+        (card) => card.dataset.id === id
+      );
+      if (!next || !node) {
+        return false;
+      }
+      targets.push({ node, card: next });
     }
     if (this.plugin.settings.contentRelations) {
       await this.plugin.prepareRelations(scope.documents);
     }
-    target.replaceWith(this.buildCardElement(next));
+    for (const { node, card } of targets) {
+      node.replaceWith(this.buildCardElement(card));
+    }
     this.renderCountLine(this.containerEl.children[1] ?? this.containerEl, scope.cards, scope.documents.length);
     this.renderedKey = this.currentKey();
     return true;
+  }
+  /** 保存想法后用：只换那一张卡，不重建列表 */
+  async refreshCardInPlace(previous) {
+    return this.refreshCardsInPlace([previous.id]);
   }
   async saveCardContent(file, card, content) {
     if (card.note && card.mode === "pdf") {
@@ -23056,6 +23072,21 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
     await this.stickyLane.render();
   }
   /**
+   * 关系写入后就地刷新总览里受影响的卡片。
+   * 关系只动卡片内部的关系区，整表重建会让浏览位置甩到别处（「进度条跳变」）；
+   * 有卡片不在已渲染段时返回 false，由调用方走普通 refreshAnnotations 兜底重建。
+   */
+  async refreshRelationCardsInPlace(cardIds) {
+    let allOk = true;
+    for (const leaf of this.app.workspace.getLeavesOfType(ANNOTATION_SIDEBAR_VIEW)) {
+      const view = leaf.view;
+      if (view instanceof AnnotationSidebarView && !await view.refreshCardsInPlace(cardIds)) {
+        allOk = false;
+      }
+    }
+    return allOk;
+  }
+  /**
    * 把 EPUB 外观设置（字号 / 行距 / 正文字体 / 统一正文）立即刷到所有已打开的电子书视图。
    * 设置页 onChange 调用，改完无需重开电子书。
    */
@@ -24433,7 +24464,8 @@ ${lines.slice(0, 8).join("\n")}`);
       });
       this.invalidateRelations();
       new import_obsidian23.Notice("\u5DF2\u6DFB\u52A0\u76F8\u5173\u6761\u76EE");
-      await this.refreshAnnotations();
+      const inPlace = await this.refreshRelationCardsInPlace([self.id]);
+      await this.refreshAnnotations({ lightweight: inPlace });
     } catch (error) {
       console.warn("yh-inklight: \u6DFB\u52A0\u76F8\u5173\u6761\u76EE\u5931\u8D25", error);
       new import_obsidian23.Notice("\u6DFB\u52A0\u76F8\u5173\u6761\u76EE\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001");
@@ -24517,7 +24549,8 @@ ${lines.slice(0, 8).join("\n")}`);
       this.invalidateRelations();
       const label = RELATION_TYPES.find(([type]) => type === relationType)?.[1];
       new import_obsidian23.Notice(label ? `\u5DF2\u5EFA\u7ACB\u300C${label}\u300D\u5173\u7CFB\uFF0C\u5E76\u5171\u4EAB\u6807\u7B7E\u300C${tag}\u300D` : `\u5DF2\u7528\u300C${tag}\u300D\u5173\u8054\u4E24\u4FA7\u6279\u6CE8`);
-      await this.refreshAnnotations();
+      const inPlace = await this.refreshRelationCardsInPlace([self.id, other.id]);
+      await this.refreshAnnotations({ lightweight: inPlace });
     } catch (error) {
       console.warn("yh-inklight: \u5199\u5165\u5173\u8054\u6807\u7B7E\u5931\u8D25", error);
       new import_obsidian23.Notice("\u5173\u8054\u6807\u7B7E\u5199\u5165\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001");
@@ -24556,7 +24589,8 @@ ${lines.slice(0, 8).join("\n")}`);
       }
       this.invalidateRelations();
       new import_obsidian23.Notice(`\u5DF2\u65AD\u5F00\u5173\u8054\u6807\u7B7E\u300C${rawTag}\u300D`);
-      await this.refreshAnnotations();
+      const inPlace = await this.refreshRelationCardsInPlace([self.id, other.id]);
+      await this.refreshAnnotations({ lightweight: inPlace });
     } catch (error) {
       console.warn("yh-inklight: \u65AD\u5F00\u5173\u8054\u6807\u7B7E\u5931\u8D25", error);
       new import_obsidian23.Notice("\u65AD\u5F00\u5173\u8054\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001");
@@ -24691,7 +24725,8 @@ ${lines.slice(0, 8).join("\n")}`);
         await this.store.removeRelation(target, relation.targetId, sourcePath, annotationId);
       }
       new import_obsidian23.Notice("\u5DF2\u89E3\u9664\u5173\u7CFB");
-      await this.refreshAnnotations();
+      const inPlace = await this.refreshRelationCardsInPlace([annotationId, relation.targetId]);
+      await this.refreshAnnotations({ lightweight: inPlace });
     } catch (error) {
       console.warn("yh-inklight: \u89E3\u9664\u5173\u7CFB\u5931\u8D25", error);
       new import_obsidian23.Notice("\u89E3\u9664\u5173\u7CFB\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001");

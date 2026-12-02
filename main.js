@@ -10021,26 +10021,6 @@ var OPEN_GRACE_MS = 700;
 function virtualKeyboardOf() {
   return navigator.virtualKeyboard;
 }
-function visualViewportRect(imeInset = 0) {
-  const vv = window.visualViewport;
-  if (!vv) {
-    const fallback = viewportRect();
-    fallback.bottom -= imeInset;
-    return fallback;
-  }
-  const innerH = window.innerHeight;
-  const vkH = virtualKeyboardOf()?.boundingRect?.height ?? 0;
-  let height = Math.max(120, Math.min(vv.height, innerH));
-  if (vkH > 0 && height >= innerH - 4) {
-    height = Math.max(120, innerH - vkH);
-  }
-  return {
-    left: vv.offsetLeft + EDGE2,
-    top: vv.offsetTop + EDGE2,
-    right: vv.offsetLeft + vv.width - EDGE2,
-    bottom: vv.offsetTop + height - EDGE2 - imeInset
-  };
-}
 var FloatingPanel = class {
   constructor(options) {
     this.closed = false;
@@ -10142,23 +10122,86 @@ var FloatingPanel = class {
     if (this.closed || !this.el.isConnected) {
       return;
     }
-    const bounds = import_obsidian5.Platform.isMobile ? visualViewportRect(this.imeInset) : viewportRect();
-    this.placeAnchored(bounds);
+    if (import_obsidian5.Platform.isMobile) {
+      this.placeMobile();
+      return;
+    }
+    this.placeAnchored(viewportRect());
   }
   /**
-   * 贴着锚点四侧择优。桌面与移动端只差 bounds：
-   * 桌面用整窗，移动端用可视视口（键盘顶上来时自动往可视区里挤）。
+   * 移动端定位：固定底部 sheet，与 AnnotationCard.placeMobile 同一套算法。
+   *
+   * 为什么不再贴锚点：旧实现面板位置 = f(锚点位置, 可视视口)，键盘弹起把卡片顶出
+   * 可视区后只能靠 vv/vk 事件精确重排；Android WebView 里这些事件会漏发/早发，
+   * 重排拿不到压缩后的高度 → 面板停在弹键盘前贴底的位置，输入框被盖。改成 sheet
+   * 后位置只由可视视口决定，卡片在屏幕顶部还是底部都落在同一处，输入框恒在键盘上方。
+   */
+  placeMobile() {
+    const el = this.el;
+    const viewportH = window.innerHeight;
+    const vv = window.visualViewport;
+    const vkH = virtualKeyboardOf()?.boundingRect?.height ?? 0;
+    let vvH = vv?.height ?? viewportH;
+    if (vkH > 0 && vvH >= viewportH - 4) {
+      vvH = Math.max(120, viewportH - vkH);
+    }
+    const visualOffsetTop = vv?.offsetTop ?? 0;
+    const visualOffsetLeft = vv?.offsetLeft ?? 0;
+    const keyboardInset = Math.max(0, viewportH - vvH - visualOffsetTop);
+    const visualBottom = viewportH - keyboardInset;
+    const bottomInset = Math.min(
+      viewportH,
+      keyboardInset + this.imeInset + this.measureMobileBarInset(visualBottom)
+    );
+    const gutters = readMobileSheetGutters(el);
+    const sheet = computeMobileSheet({
+      viewportHeight: viewportH,
+      visualOffsetTop,
+      bottomInset,
+      // 只有真键盘弹起才收紧四边；候选栏只从底部扣，不把 top 顶上去让输入框跳
+      compact: keyboardInset > 0,
+      gutters
+    });
+    const viewportW = vv?.width ?? window.innerWidth;
+    const width = Math.max(120, viewportW - 2 * gutters.side);
+    el.style.left = `${visualOffsetLeft + gutters.side}px`;
+    el.style.top = `${sheet.top}px`;
+    el.style.width = `${width}px`;
+    el.style.maxWidth = "";
+    el.style.height = `${sheet.height}px`;
+    el.style.maxHeight = `${sheet.height}px`;
+  }
+  /**
+   * 底部固定栏（Obsidian 导航栏/工具栏）在可视区内占用的高度，与
+   * AnnotationCard.measureMobileBarInset 同款：只认压在可视区底部的栏，
+   * 隐藏（translateY 推出屏外）或 pointer-events:none 的返回 0。
+   */
+  measureMobileBarInset(visualBottom) {
+    let inset = 0;
+    document.querySelectorAll(".mobile-navbar, .mobile-toolbar").forEach((bar) => {
+      const rect = bar.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const style2 = getComputedStyle(bar);
+      if (style2.display === "none" || style2.visibility === "hidden" || style2.pointerEvents === "none") {
+        return;
+      }
+      if (rect.top >= visualBottom - 1) return;
+      inset = Math.max(inset, visualBottom - Math.max(0, rect.top));
+    });
+    return Math.ceil(inset);
+  }
+  /**
+   * 桌面定位：贴着锚点四侧择优（复用 computePopoverPlacement）。锚点滚出视口就收掉，
+   * 面板停在没有指向物的位置只会让人以为卡住了。移动端已改走 placeMobile，不再进这里。
    */
   placeAnchored(bounds) {
     const anchorRect = this.options.anchor.getBoundingClientRect();
     const inView = anchorRect.bottom >= bounds.top && anchorRect.top <= bounds.bottom;
     if (!inView) {
-      if (!import_obsidian5.Platform.isMobile) {
-        this.dismiss("anchor-gone");
-        return;
-      }
+      this.dismiss("anchor-gone");
+      return;
     }
-    const avoid = inView ? anchorRect : { left: bounds.left, right: bounds.left + 1, top: bounds.bottom - 1, bottom: bounds.bottom };
+    const avoid = anchorRect;
     const availableWidth = Math.max(160, bounds.right - bounds.left - 2 * EDGE2);
     this.el.style.maxWidth = "";
     this.el.style.maxHeight = "";

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 宿主给的锚点元素、views/popoverPlacement 的桌面定位纯函数、views/tagInput 的标签输入组件、Platform
- * [OUTPUT]: FloatingPanel（定位 / 点外关闭 / Esc / 键盘与输入法候选栏避让 / 视口重排 / 单例）、
+ * [OUTPUT]: FloatingPanel（定位：桌面贴锚点 / 移动端固定底部 sheet / 点外关闭 / Esc / 键盘与输入法候选栏避让 / 视口重排 / 单例）、
  *           openTagEditorPanel（标签）、openNoteEditorPanel（想法）、openAnnotationPickerPanel（手动添加相关）、
  *           dismissFloatingPanel 与 activeFloatingPanel
  * [POS]: views 模块所有「点卡片上的按钮唤起的编辑」的唯一宿主。
@@ -13,7 +13,14 @@
  */
 
 import { Platform } from "obsidian";
-import { computePopoverPlacement, PopoverRect, viewportRect } from "./popoverPlacement";
+import {
+  computeMobileSheet,
+  computePopoverPlacement,
+  MobileSheetGutters,
+  PopoverRect,
+  readMobileSheetGutters,
+  viewportRect,
+} from "./popoverPlacement";
 import { renderTagInput, TagInputHandle, TagSuggestion } from "./tagInput";
 
 /** 关闭原因：宿主据此决定要不要落盘（Esc 取消不 flush） */
@@ -41,36 +48,6 @@ function virtualKeyboardOf(): VirtualKeyboardLike | undefined {
   return (navigator as unknown as { virtualKeyboard?: VirtualKeyboardLike }).virtualKeyboard;
 }
 
-/**
- * 可视视口矩形。键盘弹起时它比 window.innerHeight 矮（iOS 甚至不压缩 innerHeight，
- * 只平移 offsetTop），拿 layout 视口当可用区会把面板算到键盘后面去。
- *
- * Android WebView（Obsidian 手机版）里 visualViewport 的 resize/scroll 可能在键盘动画
- * 完成前触发、甚至完全不触发，面板不重排就停在键盘弹起前的位置被盖住。与
- * EpubNoteModal.setupKeyboardAwareness 同一套多路测量：vv 高度未收缩但
- * virtualKeyboard.boundingRect 有值时，用 innerHeight − 键盘高度估算可用区。
- */
-function visualViewportRect(imeInset = 0): PopoverRect {
-  const vv = window.visualViewport;
-  if (!vv) {
-    const fallback = viewportRect();
-    fallback.bottom -= imeInset;
-    return fallback;
-  }
-  const innerH = window.innerHeight;
-  const vkH = virtualKeyboardOf()?.boundingRect?.height ?? 0;
-  let height = Math.max(120, Math.min(vv.height, innerH));
-  if (vkH > 0 && height >= innerH - 4) {
-    height = Math.max(120, innerH - vkH);
-  }
-  return {
-    left: vv.offsetLeft + EDGE,
-    top: vv.offsetTop + EDGE,
-    right: vv.offsetLeft + vv.width - EDGE,
-    bottom: vv.offsetTop + height - EDGE - imeInset,
-  };
-}
-
 export interface FloatingPanelOptions {
   /** 定位锚点：一般是「+」或动作按钮，面板贴着它出现 */
   anchor: HTMLElement;
@@ -87,7 +64,9 @@ export interface FloatingPanelOptions {
  * 浮动编辑面板外壳。
  *
  * 桌面：贴着锚点四侧择优（复用 computePopoverPlacement），锚点被滚出视口即关闭。
- * 移动端：贴住「可视区底边 − 软键盘高度」的底部卡片，宽度吃满视口减留白。
+ * 移动端：固定底部 sheet——高度只由可视视口决定（复用 computeMobileSheet），
+ *         **完全不读锚点位置**，所以卡片在屏幕顶部还是底部都落在同一位置，
+ *         输入框永远在软键盘上方；键盘 + 候选栏 + 底部导航栏从 bottomInset 扣。
  * 两种情况都只动自己的位置，**不碰列表的内边距、不调用 scrollIntoView**，
  * 所以背后的列表不会因为「开个编辑器」而位移或滚动。
  */
@@ -209,33 +188,94 @@ export class FloatingPanel {
     if (this.closed || !this.el.isConnected) {
       return;
     }
-    // 移动端的可用区必须是**可视视口**（键盘弹起时它比 innerHeight 矮），
-    // 否则面板会算进被键盘盖住的那一块里，看起来像「点完什么都没出现」。
-    const bounds = Platform.isMobile ? visualViewportRect(this.imeInset) : viewportRect();
-    this.placeAnchored(bounds);
+    if (Platform.isMobile) {
+      this.placeMobile();
+      return;
+    }
+    this.placeAnchored(viewportRect());
   }
 
   /**
-   * 贴着锚点四侧择优。桌面与移动端只差 bounds：
-   * 桌面用整窗，移动端用可视视口（键盘顶上来时自动往可视区里挤）。
+   * 移动端定位：固定底部 sheet，与 AnnotationCard.placeMobile 同一套算法。
+   *
+   * 为什么不再贴锚点：旧实现面板位置 = f(锚点位置, 可视视口)，键盘弹起把卡片顶出
+   * 可视区后只能靠 vv/vk 事件精确重排；Android WebView 里这些事件会漏发/早发，
+   * 重排拿不到压缩后的高度 → 面板停在弹键盘前贴底的位置，输入框被盖。改成 sheet
+   * 后位置只由可视视口决定，卡片在屏幕顶部还是底部都落在同一处，输入框恒在键盘上方。
+   */
+  private placeMobile(): void {
+    const el = this.el;
+    const viewportH = window.innerHeight;
+    const vv = window.visualViewport;
+    const vkH = virtualKeyboardOf()?.boundingRect?.height ?? 0;
+
+    // vv 高度未收缩但 virtualKeyboard 有值时用键盘矩形估算，与 EpubNoteModal 同一套交叉测量
+    let vvH = vv?.height ?? viewportH;
+    if (vkH > 0 && vvH >= viewportH - 4) {
+      vvH = Math.max(120, viewportH - vkH);
+    }
+    const visualOffsetTop = vv?.offsetTop ?? 0;
+    const visualOffsetLeft = vv?.offsetLeft ?? 0;
+    const keyboardInset = Math.max(0, viewportH - vvH - visualOffsetTop);
+    const visualBottom = viewportH - keyboardInset;
+    // imeInset 是中文输入法候选栏（系统窗口、vv/vk 都不上报），并入底部 inset；
+    // 候选栏出现时面板整体上移，不再有「focusout 误触发把预留清零」的脆弱点。
+    const bottomInset = Math.min(
+      viewportH,
+      keyboardInset + this.imeInset + this.measureMobileBarInset(visualBottom),
+    );
+
+    const gutters: MobileSheetGutters = readMobileSheetGutters(el);
+    const sheet = computeMobileSheet({
+      viewportHeight: viewportH,
+      visualOffsetTop,
+      bottomInset,
+      // 只有真键盘弹起才收紧四边；候选栏只从底部扣，不把 top 顶上去让输入框跳
+      compact: keyboardInset > 0,
+      gutters,
+    });
+    const viewportW = vv?.width ?? window.innerWidth;
+    const width = Math.max(120, viewportW - 2 * gutters.side);
+    el.style.left = `${visualOffsetLeft + gutters.side}px`;
+    el.style.top = `${sheet.top}px`;
+    el.style.width = `${width}px`;
+    el.style.maxWidth = "";
+    el.style.height = `${sheet.height}px`;
+    el.style.maxHeight = `${sheet.height}px`;
+  }
+
+  /**
+   * 底部固定栏（Obsidian 导航栏/工具栏）在可视区内占用的高度，与
+   * AnnotationCard.measureMobileBarInset 同款：只认压在可视区底部的栏，
+   * 隐藏（translateY 推出屏外）或 pointer-events:none 的返回 0。
+   */
+  private measureMobileBarInset(visualBottom: number): number {
+    let inset = 0;
+    document.querySelectorAll<HTMLElement>(".mobile-navbar, .mobile-toolbar").forEach((bar) => {
+      const rect = bar.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const style = getComputedStyle(bar);
+      if (style.display === "none" || style.visibility === "hidden" || style.pointerEvents === "none") {
+        return;
+      }
+      if (rect.top >= visualBottom - 1) return;
+      inset = Math.max(inset, visualBottom - Math.max(0, rect.top));
+    });
+    return Math.ceil(inset);
+  }
+
+  /**
+   * 桌面定位：贴着锚点四侧择优（复用 computePopoverPlacement）。锚点滚出视口就收掉，
+   * 面板停在没有指向物的位置只会让人以为卡住了。移动端已改走 placeMobile，不再进这里。
    */
   private placeAnchored(bounds: PopoverRect): void {
     const anchorRect = this.options.anchor.getBoundingClientRect();
     const inView = anchorRect.bottom >= bounds.top && anchorRect.top <= bounds.bottom;
-
-    // 桌面上锚点滚出视口就收掉：面板停在没有指向物的位置只会让人以为卡住了。
-    // 移动端不收——键盘把卡片顶出可视区是常态，此时贴着可视区底边显示，
-    // 用户还能继续把自己正在打的标签写完。
     if (!inView) {
-      if (!Platform.isMobile) {
-        this.dismiss("anchor-gone");
-        return;
-      }
+      this.dismiss("anchor-gone");
+      return;
     }
-
-    const avoid: PopoverRect = inView
-      ? anchorRect
-      : { left: bounds.left, right: bounds.left + 1, top: bounds.bottom - 1, bottom: bounds.bottom };
+    const avoid: PopoverRect = anchorRect;
 
     const availableWidth = Math.max(160, bounds.right - bounds.left - 2 * EDGE);
     this.el.style.maxWidth = "";

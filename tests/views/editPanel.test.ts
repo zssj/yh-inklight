@@ -1,7 +1,8 @@
 /**
  * [INPUT]: views/editPanel 的浮动面板外壳与两个内容包装、views/cardBody 的标签行、obsidian 的 Platform 替身
  * [OUTPUT]: 浮动编辑面板的核心契约：面板挂在 body、**不在列表 DOM 里**（列表重绘删不掉它）、
- *           点外关闭 / Esc / 关闭时提交未回车的标签、移动端底部卡片、锚点滚出视口即收，
+ *           点外关闭 / Esc / 关闭时提交未回车的标签、移动端固定底部 sheet（位置只由可视视口
+ *           决定，与卡片在屏幕顶部还是底部无关）、桌面锚点滚出视口即收，
  *           以及 cardBody 的「+」把按钮当锚点抛给宿主（标签行不再承载任何编辑态）
  * [POS]: 替换旧的 tagEditorGuard.test.ts。旧测试守的是「编辑期别重绘、别把输入框删掉」——
  *        那一整套守卫之所以存在，是因为编辑器就长在卡片里；现在编辑器在 body 上，
@@ -183,7 +184,7 @@ describe("FloatingPanel 外壳", () => {
     Platform.isDesktop = true;
   });
 
-  it("锚点滚出视口：桌面收起面板，移动端留着（键盘把卡片顶出去是常态）", () => {
+  it("桌面锚点滚出视口即收起；移动端 sheet 不看锚点，照样留着", () => {
     const anchor = button();
     const offscreen = () =>
       ({ left: 0, top: -400, right: 20, bottom: -380, width: 20, height: 20, x: 0, y: -400, toJSON: () => ({}) }) as DOMRect;
@@ -199,30 +200,58 @@ describe("FloatingPanel 外壳", () => {
     const mobile = new FloatingPanel({ anchor, width: 320, build: () => undefined });
     mobile.open();
     flushFrame();
-    expect(mobile.isOpen(), "移动端要留着，用户可能正在输标签").toBe(true);
+    expect(mobile.isOpen(), "移动端位置与锚点无关，锚点滚出去也不该收").toBe(true);
     mobile.dismiss();
     Platform.isMobile = false;
     Platform.isDesktop = true;
   });
 
-  it("移动端聚焦输入框：给输入法候选栏预留底部空间，面板整体离开覆盖区", () => {
+  it("移动端卡片在顶部/底部，sheet 落在同一位置（键盘弹起不再看卡片位置）", () => {
+    Platform.isMobile = true;
+    Platform.isDesktop = false;
+    const rectAt = (top: number) =>
+      ({ left: 0, top, right: 20, bottom: top + 20, width: 20, height: 20, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+
+    const topAnchor = button();
+    topAnchor.getBoundingClientRect = () => rectAt(60);
+    const topPanel = new FloatingPanel({ anchor: topAnchor, width: 320, build: () => undefined });
+    topPanel.open();
+    flushFrame();
+    const topStyle = { left: topPanel.el.style.left, top: topPanel.el.style.top };
+    topPanel.dismiss();
+
+    const bottomAnchor = button();
+    bottomAnchor.getBoundingClientRect = () => rectAt(600);
+    const bottomPanel = new FloatingPanel({ anchor: bottomAnchor, width: 320, build: () => undefined });
+    bottomPanel.open();
+    flushFrame();
+    expect(bottomPanel.el.style.left, "左右位置不该随卡片走").toBe(topStyle.left);
+    expect(bottomPanel.el.style.top, "上下位置不该随卡片走").toBe(topStyle.top);
+    bottomPanel.dismiss();
+    Platform.isMobile = false;
+    Platform.isDesktop = true;
+  });
+
+  it("移动端聚焦输入框：候选栏预留从 sheet 底部扣，面板高度收缩（top 不动）", () => {
     Platform.isMobile = true;
     Platform.isDesktop = false;
     const anchor = button();
-    // 锚点被键盘顶出可视区时面板贴着可视区底边，正好压在候选栏上——这里就是要守的场景
     anchor.getBoundingClientRect = () =>
-      ({ left: 0, top: -400, right: 20, bottom: -380, width: 20, height: 20, x: 0, y: -400, toJSON: () => ({}) }) as DOMRect;
+      ({ left: 0, top: 600, right: 20, bottom: 620, width: 20, height: 20, x: 0, y: 600, toJSON: () => ({}) }) as DOMRect;
     const panel = openNoteEditorPanel({ anchor, value: "", onSave: () => undefined });
     flushFrame();
     const topBefore = parseFloat(panel.el.style.top);
+    const heightBefore = parseFloat(panel.el.style.height);
     expect(Number.isFinite(topBefore)).toBe(true);
+    expect(Number.isFinite(heightBefore)).toBe(true);
 
     const field = panel.el.querySelector<HTMLTextAreaElement>(".yh-float-panel-textarea")!;
     field.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
     vi.advanceTimersByTime(120);
     flushFrame();
 
-    expect(parseFloat(panel.el.style.top), "预留候选栏后面板必须上移").toBeLessThan(topBefore);
+    expect(parseFloat(panel.el.style.top), "sheet 的 top 由可视视口决定，不因候选栏跳动").toBe(topBefore);
+    expect(parseFloat(panel.el.style.height), "候选栏预留后 sheet 必须收缩，底部离开覆盖区").toBeLessThan(heightBefore);
     panel.dismiss();
     Platform.isMobile = false;
     Platform.isDesktop = true;
